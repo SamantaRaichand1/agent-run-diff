@@ -46,6 +46,7 @@ errors. See `examples/otel.json`.
 
 ```bash
 agent-run-diff examples/before.jsonl examples/after.jsonl
+agent-run-diff baseline-runs/ after.jsonl   # directory of past runs
 agent-run-diff before.jsonl after.jsonl --format json
 agent-run-diff before.jsonl after.jsonl --format html > report.html
 agent-run-diff before.jsonl after.jsonl --format markdown > report.md  # PR comment
@@ -62,6 +63,15 @@ Defaults: cost +20%, tokens +20%, latency +50%, and any new error
 fails (`--allow-new-errors` to permit). A metric rising from a zero
 baseline counts as an infinite increase.
 
+One baseline run is noisy: a lucky-cheap baseline fails every PR, an
+unlucky one hides real regressions. Pass a **directory** of past runs
+(`.jsonl`/`.json`/`.ndjson`, one run per file) instead and gating
+compares the candidate with the baseline **median**, while anything
+at or below the observed **p95** counts as normal run-to-run
+variation and never regresses (errors gate against the p95 error
+count). The report's "before" column is the median-cost run, and the
+JSON output includes the full baseline distribution.
+
 ## Development
 
 ```bash
@@ -74,7 +84,6 @@ regression points at the tool or model that caused it.
 
 ## Roadmap
 
-- Baseline as a directory of runs (median/p95 instead of one run)
 - GitHub Action wrapper posting the diff as a PR comment
 
 MIT licensed. Built with AI assistance.

@@ -22,6 +22,35 @@ def _fmt_pct(value: float | None) -> str:
     return f"{value:+.1f}%"
 
 
+MAX_BREAKDOWN_ROWS = 20
+
+
+def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
+    """Changed per-tool/per-model rows, biggest cost change first."""
+    changed = [r for r in rows if any(r["delta"].values())]
+    if not changed:
+        return []
+    lines = ["", title,
+             f"{'name':<24} {'calls':>9} {'cost_usd':>18} "
+             f"{'latency_ms':>18} {'errors':>9}"]
+    for row in changed[:MAX_BREAKDOWN_ROWS]:
+        b = row["before"] or {"calls": 0, "cost_usd": 0.0,
+                              "latency_ms": 0.0, "errors": 0}
+        a = row["after"] or {"calls": 0, "cost_usd": 0.0,
+                             "latency_ms": 0.0, "errors": 0}
+        lines.append(
+            f"{row['name']:<24.24} "
+            f"{b['calls']:>4}->{a['calls']:<4} "
+            f"{b['cost_usd']:>8.6f}->{a['cost_usd']:<9.6f} "
+            f"{b['latency_ms']:>8g}->{a['latency_ms']:<9g} "
+            f"{b['errors']:>4}->{a['errors']:<4}"
+        )
+    hidden = len(changed) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        lines.append(f"… and {hidden} more changed (see --format json)")
+    return lines
+
+
 def render_text(diff: Diff) -> str:
     data = diff.to_dict()
     b, a, d = data["before"], data["after"], data["delta"]
@@ -41,6 +70,8 @@ def render_text(diff: Diff) -> str:
         lines.append("tools added: " + ", ".join(data["tools_added"]))
     if data["tools_removed"]:
         lines.append("tools removed: " + ", ".join(data["tools_removed"]))
+    lines += _breakdown_lines("per-tool changes:", data["tool_breakdown"])
+    lines += _breakdown_lines("per-model changes:", data["model_breakdown"])
     if data["sequence_diff"]:
         lines += ["", "tool sequence diff:", *data["sequence_diff"]]
     if diff.regressions:

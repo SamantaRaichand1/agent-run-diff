@@ -35,6 +35,13 @@ without a conversion step.
 
 See `examples/before.jsonl` and `examples/after.jsonl`.
 
+OpenTelemetry GenAI spans work too, with no conversion step: pass an
+OTLP/JSON document (`{"resourceSpans": [...]}`), a JSON array of
+spans/events, or JSONL spans. `gen_ai.*` attributes (model, tool
+name, token usage, cost) are mapped automatically, latency comes
+from the span timestamps, and `STATUS_CODE_ERROR` spans count as
+errors. See `examples/otel.json`.
+
 ## Usage
 
 ```bash
@@ -60,10 +67,14 @@ baseline counts as an infinite increase.
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
+The text and JSON reports include per-tool and per-model breakdowns
+(calls, cost, latency, errors; biggest cost change first), so a
+regression points at the tool or model that caused it.
+
 ## Roadmap
 
-- OpenTelemetry GenAI span ingestion
-- Per-tool latency/cost breakdown in the diff
 - Baseline as a directory of runs (median/p95 instead of one run)
+- GitHub Action wrapper posting the diff as a PR comment
+- Markdown report format for PR comments
 
 MIT licensed. Built with AI assistance.

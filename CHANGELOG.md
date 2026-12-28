@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0
+- Markdown report format (`--format markdown`) for PR comments:
+  verdict heading, metric/breakdown tables, tool sequence diff,
+  and regression list, with table-cell escaping.
+
 ## 0.2.0
 - Per-tool and per-model breakdowns in text/JSON/HTML reports
   (calls, errors, tokens, cost, latency, average latency),

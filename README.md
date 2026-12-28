@@ -48,6 +48,7 @@ errors. See `examples/otel.json`.
 agent-run-diff examples/before.jsonl examples/after.jsonl
 agent-run-diff before.jsonl after.jsonl --format json
 agent-run-diff before.jsonl after.jsonl --format html > report.html
+agent-run-diff before.jsonl after.jsonl --format markdown > report.md  # PR comment
 agent-run-diff before.jsonl after.jsonl \
   --max-cost-increase-pct 10 --max-token-increase-pct 10 \
   --max-latency-increase-pct 25
@@ -67,7 +68,7 @@ baseline counts as an infinite increase.
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-The text and JSON reports include per-tool and per-model breakdowns
+The text, JSON and Markdown reports include per-tool and per-model breakdowns
 (calls, cost, latency, errors; biggest cost change first), so a
 regression points at the tool or model that caused it.
 
@@ -75,6 +76,5 @@ regression points at the tool or model that caused it.
 
 - Baseline as a directory of runs (median/p95 instead of one run)
 - GitHub Action wrapper posting the diff as a PR comment
-- Markdown report format for PR comments
 
 MIT licensed. Built with AI assistance.

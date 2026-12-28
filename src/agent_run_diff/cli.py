@@ -1,0 +1,107 @@
+"""Command-line interface: ``agent-run-diff BEFORE.jsonl AFTER.jsonl``.
+
+Exit codes: 0 = no regression, 2 = regression over a configured
+limit, 1 = usage or trace-parsing error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import sys
+
+from .core import Diff, TraceError, diff_summaries, load_trace
+
+
+def _fmt_pct(value: float | None) -> str:
+    if value is None:
+        return "n/a"
+    if value == float("inf"):
+        return "+inf%"
+    return f"{value:+.1f}%"
+
+
+def render_text(diff: Diff) -> str:
+    data = diff.to_dict()
+    b, a, d = data["before"], data["after"], data["delta"]
+    rows = [
+        ("events", b["events"], a["events"], f"{d['events']:+d}"),
+        ("tokens", f"{b['total_tokens']:g}", f"{a['total_tokens']:g}",
+         _fmt_pct(d["total_tokens_pct"])),
+        ("cost_usd", f"{b['cost_usd']:.6f}", f"{a['cost_usd']:.6f}",
+         _fmt_pct(d["cost_usd_pct"])),
+        ("latency_ms", f"{b['latency_ms']:g}", f"{a['latency_ms']:g}",
+         _fmt_pct(d["latency_ms_pct"])),
+        ("errors", b["errors"], a["errors"], f"{d['errors']:+d}"),
+    ]
+    lines = [f"{'metric':<12} {'before':>12} {'after':>12} {'change':>10}"]
+    lines += [f"{m:<12} {str(x):>12} {str(y):>12} {c:>10}" for m, x, y, c in rows]
+    if data["tools_added"]:
+        lines.append("tools added: " + ", ".join(data["tools_added"]))
+    if data["tools_removed"]:
+        lines.append("tools removed: " + ", ".join(data["tools_removed"]))
+    if data["sequence_diff"]:
+        lines += ["", "tool sequence diff:", *data["sequence_diff"]]
+    if diff.regressions:
+        lines += ["", "REGRESSIONS:"] + [f"- {r}" for r in diff.regressions]
+    else:
+        lines += ["", "No regressions over the configured limits."]
+    return "\n".join(lines)
+
+
+def render_html(diff: Diff) -> str:
+    text = html.escape(render_text(diff))
+    verdict = "Regression" if diff.regressions else "No regression"
+    colour = "#b3261e" if diff.regressions else "#146c2e"
+    return f"""<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent run diff — {verdict}</title>
+<style>
+body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem}}
+h1{{color:{colour};font-size:1.4rem}}
+pre{{background:#111;color:#eee;padding:1rem;border-radius:.5rem;overflow-x:auto}}
+@media (prefers-color-scheme:light){{pre{{background:#f4f4f4;color:#111}}}}
+</style></head><body>
+<h1>Agent run diff: {verdict}</h1><pre>{text}</pre>
+</body></html>
+"""
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="agent-run-diff",
+        description="Compare two LLM/agent run traces (JSONL) and gate regressions.",
+    )
+    parser.add_argument("before", help="baseline trace (.jsonl)")
+    parser.add_argument("after", help="candidate trace (.jsonl)")
+    parser.add_argument("--format", choices=["text", "json", "html"], default="text")
+    parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
+    parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
+    parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
+    parser.add_argument("--allow-new-errors", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        diff = diff_summaries(
+            load_trace(args.before),
+            load_trace(args.after),
+            max_cost_increase_pct=args.max_cost_increase_pct,
+            max_latency_increase_pct=args.max_latency_increase_pct,
+            max_token_increase_pct=args.max_token_increase_pct,
+            allow_new_errors=args.allow_new_errors,
+        )
+    except TraceError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    if args.format == "json":
+        print(json.dumps(diff.to_dict(), indent=2, default=str))
+    elif args.format == "html":
+        print(render_html(diff))
+    else:
+        print(render_text(diff))
+    return 2 if diff.regressions else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

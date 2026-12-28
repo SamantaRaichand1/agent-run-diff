@@ -1,0 +1,4 @@
+{"type": "llm_call", "model": "example-model", "input_tokens": 320, "output_tokens": 90, "cost_usd": 0.0021, "latency_ms": 840}
+{"type": "tool_call", "name": "search", "latency_ms": 120, "status": "ok"}
+{"type": "tool_call", "name": "fetch", "latency_ms": 95, "status": "ok"}
+{"type": "llm_call", "model": "example-model", "input_tokens": 410, "output_tokens": 140, "cost_usd": 0.0028, "latency_ms": 760}

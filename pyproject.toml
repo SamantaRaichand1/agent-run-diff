@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-run-diff"
+version = "0.1.0"
+description = "Compare two LLM/agent run traces and gate cost, latency, token and error regressions in CI"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Samanta Kumari" }]
+keywords = ["llm", "agents", "observability", "ci", "regression"]
+
+[project.scripts]
+agent-run-diff = "agent_run_diff.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

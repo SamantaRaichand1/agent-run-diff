@@ -81,6 +81,70 @@ def render_text(diff: Diff) -> str:
     return "\n".join(lines)
 
 
+def _md_cell(value: object) -> str:
+    """Escape a value for a Markdown table cell."""
+    return str(value).replace("\\", "\\\\").replace("|", "\\|").replace("\n", " ")
+
+
+def _breakdown_table(title: str, rows: list[dict]) -> list[str]:
+    changed = [r for r in rows if any(r["delta"].values())]
+    if not changed:
+        return []
+    lines = ["", f"### {title}", "",
+             "| Name | Calls | Cost (USD) | Latency (ms) | Errors |",
+             "| --- | ---: | ---: | ---: | ---: |"]
+    for row in changed[:MAX_BREAKDOWN_ROWS]:
+        b = row["before"] or {"calls": 0, "cost_usd": 0.0,
+                              "latency_ms": 0.0, "errors": 0}
+        a = row["after"] or {"calls": 0, "cost_usd": 0.0,
+                             "latency_ms": 0.0, "errors": 0}
+        lines.append(
+            f"| {_md_cell(row['name'])} | {b['calls']} → {a['calls']} "
+            f"| {b['cost_usd']:.6f} → {a['cost_usd']:.6f} "
+            f"| {b['latency_ms']:g} → {a['latency_ms']:g} "
+            f"| {b['errors']} → {a['errors']} |"
+        )
+    hidden = len(changed) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        lines += ["", f"_… and {hidden} more changed (see `--format json`)._"]
+    return lines
+
+
+def render_markdown(diff: Diff) -> str:
+    """Render a PR-comment-ready Markdown report."""
+    data = diff.to_dict()
+    b, a, d = data["before"], data["after"], data["delta"]
+    verdict = "❌ Regression" if diff.regressions else "✅ No regression"
+    lines = [f"## Agent run diff: {verdict}", "",
+             "| Metric | Before | After | Change |",
+             "| --- | ---: | ---: | ---: |",
+             f"| Events | {b['events']} | {a['events']} | {d['events']:+d} |",
+             f"| Tokens | {b['total_tokens']:g} | {a['total_tokens']:g} "
+             f"| {_fmt_pct(d['total_tokens_pct'])} |",
+             f"| Cost (USD) | {b['cost_usd']:.6f} | {a['cost_usd']:.6f} "
+             f"| {_fmt_pct(d['cost_usd_pct'])} |",
+             f"| Latency (ms) | {b['latency_ms']:g} | {a['latency_ms']:g} "
+             f"| {_fmt_pct(d['latency_ms_pct'])} |",
+             f"| Errors | {b['errors']} | {a['errors']} | {d['errors']:+d} |"]
+    if data["tools_added"]:
+        lines += ["", "**Tools added:** "
+                  + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_added"])]
+    if data["tools_removed"]:
+        lines += ["", "**Tools removed:** "
+                  + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_removed"])]
+    lines += _breakdown_table("Per-tool changes", data["tool_breakdown"])
+    lines += _breakdown_table("Per-model changes", data["model_breakdown"])
+    if data["sequence_diff"]:
+        lines += ["", "### Tool sequence diff", "", "```diff",
+                  *data["sequence_diff"], "```"]
+    if diff.regressions:
+        lines += ["", "### Regressions", ""]
+        lines += [f"- {_md_cell(r)}" for r in diff.regressions]
+    else:
+        lines += ["", "No regressions over the configured limits."]
+    return "\n".join(lines)
+
+
 def render_html(diff: Diff) -> str:
     text = html.escape(render_text(diff))
     verdict = "Regression" if diff.regressions else "No regression"
@@ -107,7 +171,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("before", help="baseline trace (.jsonl)")
     parser.add_argument("after", help="candidate trace (.jsonl)")
-    parser.add_argument("--format", choices=["text", "json", "html"], default="text")
+    parser.add_argument("--format", choices=["text", "json", "html", "markdown"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
     parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
@@ -129,6 +193,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(diff.to_dict(), indent=2, default=str))
     elif args.format == "html":
         print(render_html(diff))
+    elif args.format == "markdown":
+        print(render_markdown(diff))
     else:
         print(render_text(diff))
     return 2 if diff.regressions else 0

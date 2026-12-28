@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0
+- Baseline directories: pass a directory of past runs instead of one
+  baseline file. Gating compares against the baseline median, but a
+  value within the observed p95 never regresses, so run-to-run noise
+  stops failing CI. Reports show the baseline distribution; JSON
+  gains a `baseline` object.
+
 ## 0.3.0
 - Markdown report format (`--format markdown`) for PR comments:
   verdict heading, metric/breakdown tables, tool sequence diff,

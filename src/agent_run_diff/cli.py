@@ -11,7 +11,7 @@ import html
 import json
 import sys
 
-from .core import Diff, TraceError, diff_summaries, load_trace
+from .core import Diff, TraceError, diff_summaries, load_baseline, load_trace
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -51,6 +51,21 @@ def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
     return lines
 
 
+def _baseline_lines(diff: Diff) -> list[str]:
+    if not diff.baseline or diff.baseline.runs <= 1:
+        return []
+    m = diff.baseline.stats
+    return [
+        f"baseline: {diff.baseline.runs} runs "
+        f"(before = median-cost run; gating vs median, p95 = observed variation)",
+        f"  cost_usd median {m['cost_usd']['median']:.6f} p95 {m['cost_usd']['p95']:.6f}; "
+        f"latency_ms median {m['latency_ms']['median']:g} p95 {m['latency_ms']['p95']:g}; "
+        f"tokens median {m['total_tokens']['median']:g} p95 {m['total_tokens']['p95']:g}; "
+        f"errors median {m['errors']['median']:g} p95 {m['errors']['p95']:g}",
+        "",
+    ]
+
+
 def render_text(diff: Diff) -> str:
     data = diff.to_dict()
     b, a, d = data["before"], data["after"], data["delta"]
@@ -64,7 +79,8 @@ def render_text(diff: Diff) -> str:
          _fmt_pct(d["latency_ms_pct"])),
         ("errors", b["errors"], a["errors"], f"{d['errors']:+d}"),
     ]
-    lines = [f"{'metric':<12} {'before':>12} {'after':>12} {'change':>10}"]
+    lines = _baseline_lines(diff)
+    lines += [f"{'metric':<12} {'before':>12} {'after':>12} {'change':>10}"]
     lines += [f"{m:<12} {str(x):>12} {str(y):>12} {c:>10}" for m, x, y, c in rows]
     if data["tools_added"]:
         lines.append("tools added: " + ", ".join(data["tools_added"]))
@@ -126,6 +142,13 @@ def render_markdown(diff: Diff) -> str:
              f"| Latency (ms) | {b['latency_ms']:g} | {a['latency_ms']:g} "
              f"| {_fmt_pct(d['latency_ms_pct'])} |",
              f"| Errors | {b['errors']} | {a['errors']} | {d['errors']:+d} |"]
+    if diff.baseline and diff.baseline.runs > 1:
+        m = diff.baseline.stats
+        lines += ["", f"_Baseline: {diff.baseline.runs} runs; before = median-cost "
+                  f"run, gating vs median (cost p95 {m['cost_usd']['p95']:.6f}, "
+                  f"latency p95 {m['latency_ms']['p95']:g} ms, "
+                  f"tokens p95 {m['total_tokens']['p95']:g}, "
+                  f"errors p95 {m['errors']['p95']:g})._"]
     if data["tools_added"]:
         lines += ["", "**Tools added:** "
                   + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_added"])]
@@ -169,7 +192,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="agent-run-diff",
         description="Compare two LLM/agent run traces (JSONL) and gate regressions.",
     )
-    parser.add_argument("before", help="baseline trace (.jsonl)")
+    parser.add_argument("before", help="baseline trace file, or a directory of baseline runs")
     parser.add_argument("after", help="candidate trace (.jsonl)")
     parser.add_argument("--format", choices=["text", "json", "html", "markdown"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
@@ -178,9 +201,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-new-errors", action="store_true")
     args = parser.parse_args(argv)
     try:
+        baseline = load_baseline(args.before)
         diff = diff_summaries(
-            load_trace(args.before),
+            baseline.representative,
             load_trace(args.after),
+            baseline=baseline,
             max_cost_increase_pct=args.max_cost_increase_pct,
             max_latency_increase_pct=args.max_latency_increase_pct,
             max_token_increase_pct=args.max_token_increase_pct,

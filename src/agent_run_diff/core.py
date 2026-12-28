@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import statistics
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -335,6 +336,74 @@ def load_trace(path: str | Path) -> Summary:
     return summarise(events)
 
 
+# ---------------------------------------------------------------------------
+# Baseline directories: compare against a distribution, not one lucky run
+# ---------------------------------------------------------------------------
+
+BASELINE_SUFFIXES = {".jsonl", ".json", ".ndjson"}
+BASELINE_METRICS = ("events", "total_tokens", "cost_usd", "latency_ms", "errors")
+
+
+def _percentile(values: list[float], pct: float) -> float:
+    """Nearest-rank percentile; ``values`` must be non-empty."""
+    ordered = sorted(values)
+    rank = max(1, -(-len(ordered) * int(pct) // 100))  # ceil(n*pct/100)
+    return ordered[min(rank, len(ordered)) - 1]
+
+
+@dataclass
+class Baseline:
+    """Distribution of a metric across several baseline runs.
+
+    ``representative`` is the run whose cost is the (lower) median; it
+    supplies the breakdowns and tool sequence for the report, while
+    gating uses the median/p95 of each metric so one noisy baseline
+    run neither hides nor invents a regression.
+    """
+
+    runs: int
+    representative: Summary
+    stats: dict[str, dict[str, float]]  # metric -> median/p95/min/max
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"runs": self.runs, "metrics": self.stats}
+
+
+def load_baseline(path: str | Path) -> Baseline:
+    """Load a baseline trace file, or a directory of baseline runs.
+
+    A directory is scanned (non-recursively, sorted by name) for
+    ``.jsonl``/``.json``/``.ndjson`` files; each file is one run.
+    """
+    root = Path(path)
+    if root.is_dir():
+        files = sorted(
+            p for p in root.iterdir()
+            if p.is_file() and p.suffix.lower() in BASELINE_SUFFIXES
+        )
+        if not files:
+            raise TraceError(
+                f"no baseline traces ({', '.join(sorted(BASELINE_SUFFIXES))}) "
+                f"found in directory {path}"
+            )
+        summaries = [load_trace(p) for p in files]
+    else:
+        summaries = [load_trace(root)]
+
+    stats: dict[str, dict[str, float]] = {}
+    for metric in BASELINE_METRICS:
+        values = [float(getattr(s, metric)) for s in summaries]
+        stats[metric] = {
+            "median": float(statistics.median(values)),
+            "p95": float(_percentile(values, 95)),
+            "min": min(values),
+            "max": max(values),
+        }
+    by_cost = sorted(summaries, key=lambda s: s.cost_usd)
+    representative = by_cost[(len(by_cost) - 1) // 2]
+    return Baseline(runs=len(summaries), representative=representative, stats=stats)
+
+
 def _pct(before: float, after: float) -> float | None:
     if before == 0:
         return None if after == 0 else float("inf")
@@ -371,12 +440,14 @@ class Diff:
     before: Summary
     after: Summary
     regressions: list[str] = field(default_factory=list)
+    baseline: Baseline | None = None
 
     def to_dict(self) -> dict[str, Any]:
         b, a = self.before, self.after
         return {
             "before": b.to_dict(),
             "after": a.to_dict(),
+            "baseline": self.baseline.to_dict() if self.baseline else None,
             "delta": {
                 "events": a.events - b.events,
                 "total_tokens": a.total_tokens - b.total_tokens,
@@ -409,25 +480,51 @@ def diff_summaries(
     max_latency_increase_pct: float | None = None,
     max_token_increase_pct: float | None = None,
     allow_new_errors: bool = False,
+    baseline: Baseline | None = None,
 ) -> Diff:
-    diff = Diff(before=before, after=after)
+    """Gate ``after`` against ``before`` (or a baseline distribution).
+
+    With a multi-run ``baseline``, each metric is compared with the
+    baseline median, but a value at or below the baseline p95 is
+    within observed run-to-run variation and never regresses; errors
+    likewise only regress above the baseline p95 error count.
+    """
+    diff = Diff(before=before, after=after, baseline=baseline)
+    multi = baseline is not None and baseline.runs > 1
+
+    def reference(metric: str, fallback: float) -> tuple[float, float | None]:
+        if multi:
+            stats = baseline.stats[metric]  # type: ignore[union-attr]
+            return stats["median"], stats["p95"]
+        return fallback, None
+
     checks = [
-        ("cost", before.cost_usd, after.cost_usd, max_cost_increase_pct),
-        ("latency", before.latency_ms, after.latency_ms, max_latency_increase_pct),
-        ("tokens", before.total_tokens, after.total_tokens, max_token_increase_pct),
+        ("cost", "cost_usd", before.cost_usd, after.cost_usd, max_cost_increase_pct),
+        ("latency", "latency_ms", before.latency_ms, after.latency_ms,
+         max_latency_increase_pct),
+        ("tokens", "total_tokens", before.total_tokens, after.total_tokens,
+         max_token_increase_pct),
     ]
-    for label, old, new, limit in checks:
+    for label, metric, fallback, new, limit in checks:
         if limit is None:
+            continue
+        old, p95 = reference(metric, fallback)
+        if p95 is not None and new <= p95:
             continue
         pct = _pct(old, new)
         if pct is not None and pct > limit:
             shown = "inf" if pct == float("inf") else f"{pct:.1f}"
+            suffix = f" (baseline median, p95 {p95:g})" if p95 is not None else ""
             diff.regressions.append(
-                f"{label} increased {shown}% (limit {limit:.1f}%): {old:g} -> {new:g}"
+                f"{label} increased {shown}% (limit {limit:.1f}%): "
+                f"{old:g} -> {new:g}{suffix}"
             )
-    if not allow_new_errors and after.errors > before.errors:
+    error_ref, error_p95 = reference("errors", float(before.errors))
+    error_limit = error_p95 if error_p95 is not None else error_ref
+    if not allow_new_errors and after.errors > error_limit:
         diff.regressions.append(
-            f"errors increased: {before.errors} -> {after.errors} "
+            f"errors increased: {error_limit:g} -> {after.errors} "
             f"({dict(sorted(after.error_names.items()))})"
+            + (" (baseline p95)" if error_p95 is not None else "")
         )
     return diff

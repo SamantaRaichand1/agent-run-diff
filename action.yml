@@ -33,6 +33,15 @@ inputs:
     description: Permit new errors in the candidate run.
     required: false
     default: "false"
+  per-case:
+    description: >-
+      Gate per eval case (case_id tags) as well as on run totals.
+    required: false
+    default: "true"
+  score-drop-tolerance:
+    description: Allowed per-case score drop before it regresses.
+    required: false
+    default: "0"
   comment:
     description: >-
       Post (or update) the Markdown diff as a pull-request comment.
@@ -69,6 +78,8 @@ runs:
         MAX_TOKENS: ${{ inputs.max-token-increase-pct }}
         MAX_LATENCY: ${{ inputs.max-latency-increase-pct }}
         ALLOW_NEW_ERRORS: ${{ inputs.allow-new-errors }}
+        PER_CASE: ${{ inputs.per-case }}
+        SCORE_DROP_TOLERANCE: ${{ inputs.score-drop-tolerance }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -u
@@ -81,6 +92,10 @@ runs:
         if [ "$ALLOW_NEW_ERRORS" = "true" ]; then
           args+=(--allow-new-errors)
         fi
+        if [ "$PER_CASE" = "false" ]; then
+          args+=(--no-per-case)
+        fi
+        args+=(--score-drop-tolerance "$SCORE_DROP_TOLERANCE")
         report="$RUNNER_TEMP/agent-run-diff-report.md"
         set +e
         PYTHONPATH="$ACTION_PATH/src" python3 -m agent_run_diff.cli \

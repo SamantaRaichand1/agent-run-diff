@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.6.0
+- Per-case diff for eval suites: tag events with `case_id` (aliases
+  `case`, `test_case`, `example_id`, `eval_case`; OTel
+  `eval.case_id`/`gen_ai.eval.case_id` attributes too) and report the
+  outcome on any event of the case (`passed`/`success`, pass/fail
+  `status`, numeric `score`). Text/Markdown/HTML/JSON reports gain a
+  per-case table (regressed cases first); a case that flips
+  pass -> fail, drops in score, gains errors, disappears, or crosses
+  the run's cost/latency/token limits regresses the gate even when
+  the totals stay green. `--no-per-case` opts out,
+  `--score-drop-tolerance` allows small score drops; the GitHub
+  Action gains matching `per-case` / `score-drop-tolerance` inputs.
+
 ## 0.5.0
 - GitHub Action wrapper: use the repo directly as a composite action.
   It runs the diff, writes the Markdown report to the job summary,

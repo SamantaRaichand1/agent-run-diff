@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+- Statistical significance for baseline directories: reports show
+  the candidate's empirical rank p-value and z-score per metric
+  against the baseline runs (text/Markdown, `significance` in JSON;
+  baseline stats gain mean/stdev). `--significance-alpha ALPHA`
+  (Action input `significance-alpha`) makes a metric over its limit
+  regress only when its p-value is at most ALPHA, downgrading
+  non-significant increases to warnings; errors and per-case
+  regressions are never downgraded, and a single-run baseline warns
+  that significance was ignored. Default behaviour is unchanged.
+
 ## 0.6.0
 - Per-case diff for eval suites: tag events with `case_id` (aliases
   `case`, `test_case`, `example_id`, `eval_case`; OTel

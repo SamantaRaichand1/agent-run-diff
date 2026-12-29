@@ -451,15 +451,48 @@ class Baseline:
     ``representative`` is the run whose cost is the (lower) median; it
     supplies the breakdowns and tool sequence for the report, while
     gating uses the median/p95 of each metric so one noisy baseline
-    run neither hides nor invents a regression.
+    run neither hides nor invents a regression. ``values`` keeps the
+    raw per-run metric values for significance calculations.
     """
 
     runs: int
     representative: Summary
-    stats: dict[str, dict[str, float]]  # metric -> median/p95/min/max
+    stats: dict[str, dict[str, float]]  # metric -> median/p95/min/max/mean/stdev
+    values: dict[str, list[float]] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {"runs": self.runs, "metrics": self.stats}
+
+    def significance(self, metric: str, candidate: float) -> dict[str, Any]:
+        """How unusual ``candidate`` is against this baseline metric.
+
+        ``empirical_p`` is the one-sided rank p-value
+        ``(1 + #{baseline >= candidate}) / (n + 1)``: the probability,
+        under exchangeability with the baseline runs, of a run at
+        least this large. It needs no distributional assumption, but
+        its floor is ``1 / (n + 1)`` — with 9 baseline runs it can
+        never go below 0.1, however extreme the candidate. ``z_score``
+        (against mean/sample-stdev) is reported for scale only and is
+        ``None`` when the baseline has no spread.
+        """
+        values = self.values.get(metric, [])
+        stats = self.stats[metric]
+        n = len(values)
+        at_least = sum(1 for v in values if v >= candidate)
+        stdev = stats["stdev"]
+        return {
+            "runs": n,
+            "candidate": candidate,
+            "median": stats["median"],
+            "p95": stats["p95"],
+            "mean": stats["mean"],
+            "stdev": stdev,
+            "z_score": ((candidate - stats["mean"]) / stdev
+                        if stdev > 0 else None),
+            "empirical_p": (1 + at_least) / (n + 1) if n else None,
+            "percentile_rank": (100.0 * sum(1 for v in values if v <= candidate) / n
+                                if n else None),
+        }
 
 
 def load_baseline(path: str | Path) -> Baseline:
@@ -484,17 +517,22 @@ def load_baseline(path: str | Path) -> Baseline:
         summaries = [load_trace(root)]
 
     stats: dict[str, dict[str, float]] = {}
+    all_values: dict[str, list[float]] = {}
     for metric in BASELINE_METRICS:
         values = [float(getattr(s, metric)) for s in summaries]
+        all_values[metric] = values
         stats[metric] = {
             "median": float(statistics.median(values)),
             "p95": float(_percentile(values, 95)),
             "min": min(values),
             "max": max(values),
+            "mean": float(statistics.fmean(values)),
+            "stdev": float(statistics.stdev(values)) if len(values) > 1 else 0.0,
         }
     by_cost = sorted(summaries, key=lambda s: s.cost_usd)
     representative = by_cost[(len(by_cost) - 1) // 2]
-    return Baseline(runs=len(summaries), representative=representative, stats=stats)
+    return Baseline(runs=len(summaries), representative=representative,
+                    stats=stats, values=all_values)
 
 
 def _pct(before: float, after: float) -> float | None:
@@ -608,7 +646,9 @@ class Diff:
     before: Summary
     after: Summary
     regressions: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     baseline: Baseline | None = None
+    significance: dict[str, dict[str, Any]] = field(default_factory=dict)
     case_breakdown: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -643,6 +683,8 @@ class Diff:
                 )
             ),
             "regressions": list(self.regressions),
+            "warnings": list(self.warnings),
+            "significance": self.significance,
         }
 
 
@@ -657,13 +699,22 @@ def diff_summaries(
     baseline: Baseline | None = None,
     per_case: bool = True,
     score_drop_tolerance: float = 0.0,
+    significance_alpha: float | None = None,
 ) -> Diff:
     """Gate ``after`` against ``before`` (or a baseline distribution).
 
     With a multi-run ``baseline``, each metric is compared with the
     baseline median, but a value at or below the baseline p95 is
     within observed run-to-run variation and never regresses; errors
-    likewise only regress above the baseline p95 error count.
+    likewise only regress above the baseline p95 error count. The
+    candidate's significance against the baseline distribution
+    (empirical rank p-value, z-score) is always reported for a
+    multi-run baseline. With ``significance_alpha`` set, a metric
+    over its percentage limit only regresses when its empirical
+    p-value is at most alpha; otherwise it is downgraded to a
+    warning. Errors and per-case regressions are never downgraded.
+    Note the p-value floor ``1 / (n + 1)``: alpha 0.05 needs at
+    least 19 baseline runs to ever be met.
 
     When either run carries ``case_id`` tags and ``per_case`` is on,
     each case is also gated on its own (pass/fail flip, score drop
@@ -672,8 +723,18 @@ def diff_summaries(
     gate even when another case got cheaper and the total is green.
     Per-case gating compares against the representative baseline run.
     """
+    if significance_alpha is not None and not 0.0 < significance_alpha < 1.0:
+        raise ValueError("significance_alpha must be between 0 and 1 (exclusive)")
     diff = Diff(before=before, after=after, baseline=baseline)
     multi = baseline is not None and baseline.runs > 1
+    if multi:
+        for metric in ("cost_usd", "latency_ms", "total_tokens", "errors"):
+            diff.significance[metric] = baseline.significance(  # type: ignore[union-attr]
+                metric, float(getattr(after, metric)))
+    elif significance_alpha is not None:
+        diff.warnings.append(
+            "significance requested but the baseline is a single run; "
+            "pass a directory of baseline runs — gating unchanged")
 
     def reference(metric: str, fallback: float) -> tuple[float, float | None]:
         if multi:
@@ -698,10 +759,19 @@ def diff_summaries(
         if pct is not None and pct > limit:
             shown = "inf" if pct == float("inf") else f"{pct:.1f}"
             suffix = f" (baseline median, p95 {p95:g})" if p95 is not None else ""
-            diff.regressions.append(
-                f"{label} increased {shown}% (limit {limit:.1f}%): "
-                f"{old:g} -> {new:g}{suffix}"
-            )
+            message = (f"{label} increased {shown}% (limit {limit:.1f}%): "
+                       f"{old:g} -> {new:g}{suffix}")
+            if multi and significance_alpha is not None:
+                p_value = diff.significance[metric]["empirical_p"]
+                if p_value is not None and p_value > significance_alpha:
+                    diff.warnings.append(
+                        f"{message} — not significant at alpha "
+                        f"{significance_alpha:g} (empirical p={p_value:.3f} "
+                        f"over {baseline.runs} baseline runs)")  # type: ignore[union-attr]
+                    continue
+                message += (f" (empirical p={p_value:.3f} <= alpha "
+                            f"{significance_alpha:g})")
+            diff.regressions.append(message)
     error_ref, error_p95 = reference("errors", float(before.errors))
     error_limit = error_p95 if error_p95 is not None else error_ref
     if not allow_new_errors and after.errors > error_limit:

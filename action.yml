@@ -1,0 +1,120 @@
+name: agent-run-diff
+description: >-
+  Compare two LLM/agent run traces, post the diff as a PR comment, and
+  fail the check when cost, latency, token, or error regressions cross
+  the configured limits.
+author: Samanta Kumari
+branding:
+  icon: git-pull-request
+  color: purple
+
+inputs:
+  before:
+    description: >-
+      Baseline trace file (JSONL/OTel), or a directory of baseline runs
+      for median/p95 gating.
+    required: true
+  after:
+    description: Candidate trace file produced by this change.
+    required: true
+  max-cost-increase-pct:
+    description: Maximum allowed cost increase, in percent.
+    required: false
+    default: "20"
+  max-token-increase-pct:
+    description: Maximum allowed token increase, in percent.
+    required: false
+    default: "20"
+  max-latency-increase-pct:
+    description: Maximum allowed latency increase, in percent.
+    required: false
+    default: "50"
+  allow-new-errors:
+    description: Permit new errors in the candidate run.
+    required: false
+    default: "false"
+  comment:
+    description: >-
+      Post (or update) the Markdown diff as a pull-request comment.
+      Requires the `pull-requests: write` permission. Only applies on
+      pull_request events.
+    required: false
+    default: "true"
+  fail-on-regression:
+    description: Fail the step when a regression limit is crossed.
+    required: false
+    default: "true"
+  github-token:
+    description: Token used to post the PR comment.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: "agent-run-diff exit code: 0 = no regression, 2 = regression."
+    value: ${{ steps.diff.outputs.exit-code }}
+  regressed:
+    description: "'true' when a regression limit was crossed."
+    value: ${{ steps.diff.outputs.regressed }}
+
+runs:
+  using: composite
+  steps:
+    - id: diff
+      shell: bash
+      env:
+        BEFORE: ${{ inputs.before }}
+        AFTER: ${{ inputs.after }}
+        MAX_COST: ${{ inputs.max-cost-increase-pct }}
+        MAX_TOKENS: ${{ inputs.max-token-increase-pct }}
+        MAX_LATENCY: ${{ inputs.max-latency-increase-pct }}
+        ALLOW_NEW_ERRORS: ${{ inputs.allow-new-errors }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -u
+        args=(
+          --format markdown
+          --max-cost-increase-pct "$MAX_COST"
+          --max-token-increase-pct "$MAX_TOKENS"
+          --max-latency-increase-pct "$MAX_LATENCY"
+        )
+        if [ "$ALLOW_NEW_ERRORS" = "true" ]; then
+          args+=(--allow-new-errors)
+        fi
+        report="$RUNNER_TEMP/agent-run-diff-report.md"
+        set +e
+        PYTHONPATH="$ACTION_PATH/src" python3 -m agent_run_diff.cli \
+          "$BEFORE" "$AFTER" "${args[@]}" > "$report"
+        code=$?
+        set -e
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        if [ "$code" -eq 2 ]; then
+          echo "regressed=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "regressed=false" >> "$GITHUB_OUTPUT"
+        fi
+        if [ "$code" -eq 1 ]; then
+          echo "::error::agent-run-diff could not compare the traces (exit 1)"
+          cat "$report"
+          exit 1
+        fi
+        cat "$report" >> "$GITHUB_STEP_SUMMARY"
+        cat "$report"
+
+    - name: Post or update PR comment
+      if: inputs.comment == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        python3 "$ACTION_PATH/scripts/post_pr_comment.py" \
+          "$RUNNER_TEMP/agent-run-diff-report.md"
+
+    - name: Fail on regression
+      if: inputs.fail-on-regression == 'true' && steps.diff.outputs.exit-code == '2'
+      shell: bash
+      run: |
+        echo "::error::agent-run-diff found a regression over the configured limits"
+        exit 1

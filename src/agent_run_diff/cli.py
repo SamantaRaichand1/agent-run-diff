@@ -51,6 +51,48 @@ def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
     return lines
 
 
+def _outcome(stats: dict | None) -> str:
+    if stats is None:
+        return "-"
+    parts = []
+    if stats.get("passed") is not None:
+        parts.append("pass" if stats["passed"] else "FAIL")
+    if stats.get("score") is not None:
+        parts.append(f"score {stats['score']:g}")
+    return " ".join(parts) or "-"
+
+
+def _case_lines(rows: list[dict]) -> list[str]:
+    """Regressed/changed per-case rows, regressed first."""
+    shown = [r for r in rows
+             if r["regressions"] or r["status"] != "present"
+             or any(v for v in r["delta"].values() if v)]
+    if not rows:
+        return []
+    lines = ["", f"per-case changes ({len(rows)} cases, "
+                 f"{sum(1 for r in rows if r['regressions'])} regressed):",
+             f"{'case':<24} {'outcome':>18} {'cost_usd':>18} "
+             f"{'latency_ms':>18} {'errors':>9}"]
+    for row in shown[:MAX_BREAKDOWN_ROWS]:
+        b, a = row["before"], row["after"]
+        lines.append(
+            f"{row['name']:<24.24} "
+            f"{_outcome(b):>8}->{_outcome(a):<9} "
+            f"{(b or {}).get('cost_usd', 0.0):>8.6f}->"
+            f"{(a or {}).get('cost_usd', 0.0):<9.6f} "
+            f"{(b or {}).get('latency_ms', 0.0):>8g}->"
+            f"{(a or {}).get('latency_ms', 0.0):<9g} "
+            f"{(b or {}).get('errors', 0):>4}->{(a or {}).get('errors', 0):<4}"
+            + ("  REGRESSED" if row["regressions"] else "")
+        )
+    hidden = len(shown) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        lines.append(f"… and {hidden} more changed (see --format json)")
+    if not shown:
+        lines.append("no per-case changes")
+    return lines
+
+
 def _baseline_lines(diff: Diff) -> list[str]:
     if not diff.baseline or diff.baseline.runs <= 1:
         return []
@@ -86,6 +128,7 @@ def render_text(diff: Diff) -> str:
         lines.append("tools added: " + ", ".join(data["tools_added"]))
     if data["tools_removed"]:
         lines.append("tools removed: " + ", ".join(data["tools_removed"]))
+    lines += _case_lines(data["case_breakdown"])
     lines += _breakdown_lines("per-tool changes:", data["tool_breakdown"])
     lines += _breakdown_lines("per-model changes:", data["model_breakdown"])
     if data["sequence_diff"]:
@@ -126,6 +169,37 @@ def _breakdown_table(title: str, rows: list[dict]) -> list[str]:
     return lines
 
 
+def _case_table(rows: list[dict]) -> list[str]:
+    if not rows:
+        return []
+    shown = [r for r in rows
+             if r["regressions"] or r["status"] != "present"
+             or any(v for v in r["delta"].values() if v)]
+    regressed = sum(1 for r in rows if r["regressions"])
+    lines = ["", f"### Per-case changes ({len(rows)} cases, "
+                 f"{regressed} regressed)", ""]
+    if not shown:
+        return lines + ["No per-case changes."]
+    lines += ["| Case | Outcome | Cost (USD) | Latency (ms) | Errors | |",
+              "| --- | --- | ---: | ---: | ---: | --- |"]
+    for row in shown[:MAX_BREAKDOWN_ROWS]:
+        b, a = row["before"], row["after"]
+        lines.append(
+            f"| {_md_cell(row['name'])} "
+            f"| {_outcome(b)} → {_outcome(a)} "
+            f"| {(b or {}).get('cost_usd', 0.0):.6f} → "
+            f"{(a or {}).get('cost_usd', 0.0):.6f} "
+            f"| {(b or {}).get('latency_ms', 0.0):g} → "
+            f"{(a or {}).get('latency_ms', 0.0):g} "
+            f"| {(b or {}).get('errors', 0)} → {(a or {}).get('errors', 0)} "
+            f"| {'❌' if row['regressions'] else ''} |"
+        )
+    hidden = len(shown) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        lines += ["", f"_… and {hidden} more changed (see `--format json`)._"]
+    return lines
+
+
 def render_markdown(diff: Diff) -> str:
     """Render a PR-comment-ready Markdown report."""
     data = diff.to_dict()
@@ -155,6 +229,7 @@ def render_markdown(diff: Diff) -> str:
     if data["tools_removed"]:
         lines += ["", "**Tools removed:** "
                   + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_removed"])]
+    lines += _case_table(data["case_breakdown"])
     lines += _breakdown_table("Per-tool changes", data["tool_breakdown"])
     lines += _breakdown_table("Per-model changes", data["model_breakdown"])
     if data["sequence_diff"]:
@@ -199,6 +274,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
     parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
     parser.add_argument("--allow-new-errors", action="store_true")
+    parser.add_argument("--no-per-case", action="store_true",
+                        help="do not gate/report per eval case (case_id tags)")
+    parser.add_argument("--score-drop-tolerance", type=float, default=0.0,
+                        help="allowed per-case score drop before it regresses "
+                             "(default 0: any drop)")
     args = parser.parse_args(argv)
     try:
         baseline = load_baseline(args.before)
@@ -210,6 +290,8 @@ def main(argv: list[str] | None = None) -> int:
             max_latency_increase_pct=args.max_latency_increase_pct,
             max_token_increase_pct=args.max_token_increase_pct,
             allow_new_errors=args.allow_new_errors,
+            per_case=not args.no_per_case,
+            score_drop_tolerance=args.score_drop_tolerance,
         )
     except TraceError as exc:
         print(f"error: {exc}", file=sys.stderr)

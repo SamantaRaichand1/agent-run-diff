@@ -14,6 +14,15 @@ Aliases accepted: ``tool``/``tool_name`` for ``name``,
 Unknown fields are ignored, so traces from different frameworks can
 be compared without a conversion step.
 
+Eval suites: tag every event of a case with ``case_id`` (aliases
+``case``, ``test_case``, ``example_id``, ``eval_case``) and, on any
+event of the case, its outcome — ``passed``/``success`` boolean,
+``status`` of "passed"/"failed", and/or a numeric ``score``. The
+diff then reports per case, and a case that flips pass -> fail,
+drops in score, gains errors, disappears, or crosses the same
+cost/latency/token limits as the whole run counts as a regression
+even when the totals stay within limits.
+
 OpenTelemetry GenAI spans are also accepted, either as JSONL span
 objects or as a whole OTLP/JSON document
 (``{"resourceSpans": [{"scopeSpans": [{"spans": [...]}]}]}``).
@@ -142,6 +151,18 @@ def normalise_event(event: Any) -> Any:
         if seconds:
             out["latency_ms"] = seconds * 1000.0
 
+    for key in ("gen_ai.eval.case_id", "eval.case_id", "case.id",
+                "test.case.id", "gen_ai.eval.example_id"):
+        if attrs.get(key) is not None:
+            out["case_id"] = str(attrs[key])
+            break
+    for dest, keys in (("passed", ("gen_ai.eval.passed", "eval.passed")),
+                       ("score", ("gen_ai.eval.score", "eval.score"))):
+        for key in keys:
+            if attrs.get(key) is not None:
+                out[dest] = attrs[key]
+                break
+
     status = event.get("status")
     code = status.get("code") if isinstance(status, dict) else status
     if str(code).upper() in {"STATUS_CODE_ERROR", "2"} or attrs.get("error.type"):
@@ -218,6 +239,62 @@ class GroupStats:
 
 
 @dataclass
+class CaseStats(GroupStats):
+    """Aggregated metrics plus outcome for one eval case.
+
+    ``calls`` counts the case's events. ``passed`` is False if any
+    event of the case reports failure, True if any reports success
+    and none failure, else None. ``score`` is the last numeric score
+    reported for the case (harnesses usually emit one verdict event).
+    """
+
+    passed: bool | None = None
+    score: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        data = super().to_dict()
+        data["events"] = self.calls
+        data["passed"] = self.passed
+        data["score"] = self.score
+        return data
+
+
+_CASE_KEYS = ("case_id", "case", "test_case", "example_id", "eval_case")
+
+
+def _case_id(event: dict[str, Any]) -> str | None:
+    for key in _CASE_KEYS:
+        value = event.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = str(value).strip()
+            if text:
+                return text
+    return None
+
+
+def _case_outcome(event: dict[str, Any]) -> tuple[bool | None, float | None]:
+    passed: bool | None = None
+    for key in ("passed", "success"):
+        value = event.get(key)
+        if isinstance(value, bool):
+            passed = value
+            break
+        if isinstance(value, str) and value.lower() in {"true", "false"}:
+            passed = value.lower() == "true"
+            break
+    if passed is None:
+        status = str(event.get("status", "")).lower()
+        if status in {"pass", "passed", "success", "succeeded"}:
+            passed = True
+        elif status in {"fail", "failed", "failure"}:
+            passed = False
+    score = event.get("score")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        score = None
+    return passed, (float(score) if score is not None else None)
+
+
+@dataclass
 class Summary:
     events: int = 0
     input_tokens: float = 0.0
@@ -230,6 +307,7 @@ class Summary:
     by_model: Counter = field(default_factory=Counter)
     tool_stats: dict[str, GroupStats] = field(default_factory=dict)
     model_stats: dict[str, GroupStats] = field(default_factory=dict)
+    case_stats: dict[str, CaseStats] = field(default_factory=dict)
     tool_sequence: list[str] = field(default_factory=list)
     error_names: Counter = field(default_factory=Counter)
 
@@ -253,6 +331,8 @@ class Summary:
                            for k in sorted(self.tool_stats)},
             "model_stats": {k: self.model_stats[k].to_dict()
                             for k in sorted(self.model_stats)},
+            "case_stats": {k: self.case_stats[k].to_dict()
+                           for k in sorted(self.case_stats)},
             "tool_sequence": list(self.tool_sequence),
         }
 
@@ -295,6 +375,19 @@ def summarise(events: Iterable[dict[str, Any]]) -> Summary:
                 output_tokens=output_tokens, cost_usd=cost_usd,
                 latency_ms=latency_ms,
             )
+        case_id = _case_id(event)
+        if case_id is not None:
+            case = summary.case_stats.setdefault(case_id, CaseStats())
+            case.add(error=error, input_tokens=input_tokens,
+                     output_tokens=output_tokens, cost_usd=cost_usd,
+                     latency_ms=latency_ms)
+            passed, score = _case_outcome(event)
+            if passed is False:
+                case.passed = False
+            elif passed is True and case.passed is not False:
+                case.passed = True
+            if score is not None:
+                case.score = score
         summary.input_tokens += input_tokens
         summary.output_tokens += output_tokens
         summary.cost_usd += cost_usd
@@ -435,12 +528,88 @@ def _breakdown(before: dict[str, GroupStats],
     return rows
 
 
+def _case_breakdown(
+    before: dict[str, CaseStats],
+    after: dict[str, CaseStats],
+    *,
+    max_cost_increase_pct: float | None,
+    max_latency_increase_pct: float | None,
+    max_token_increase_pct: float | None,
+    allow_new_errors: bool,
+    score_drop_tolerance: float,
+) -> list[dict[str, Any]]:
+    """Per-case before/after rows with that case's regressions.
+
+    Sorted regressed-first, then by absolute cost change, so the
+    cases that broke a green total surface at the top.
+    """
+    rows: list[dict[str, Any]] = []
+    for name in sorted(set(before) | set(after)):
+        b = before.get(name)
+        a = after.get(name)
+        problems: list[str] = []
+        if b is not None and a is None:
+            problems.append("case missing in candidate run")
+        elif b is not None and a is not None:
+            if b.passed is True and a.passed is False:
+                problems.append("passed -> failed")
+            if b.score is not None and a.score is not None:
+                drop = b.score - a.score
+                if drop > score_drop_tolerance:
+                    problems.append(
+                        f"score dropped {b.score:g} -> {a.score:g}")
+            if not allow_new_errors and a.errors > b.errors:
+                problems.append(f"errors increased: {b.errors} -> {a.errors}")
+            for label, old, new, limit in (
+                ("cost", b.cost_usd, a.cost_usd, max_cost_increase_pct),
+                ("latency", b.latency_ms, a.latency_ms,
+                 max_latency_increase_pct),
+                ("tokens", b.total_tokens, a.total_tokens,
+                 max_token_increase_pct),
+            ):
+                if limit is None:
+                    continue
+                pct = _pct(old, new)
+                if pct is not None and pct > limit:
+                    shown = "inf" if pct == float("inf") else f"{pct:.1f}"
+                    problems.append(
+                        f"{label} increased {shown}% "
+                        f"(limit {limit:.1f}%): {old:g} -> {new:g}")
+        zero = CaseStats()
+        bb, aa = b or zero, a or zero
+        rows.append({
+            "name": name,
+            "status": ("removed" if a is None else
+                       "added" if b is None else "present"),
+            "before": b.to_dict() if b is not None else None,
+            "after": a.to_dict() if a is not None else None,
+            "delta": {
+                "events": aa.calls - bb.calls,
+                "errors": aa.errors - bb.errors,
+                "total_tokens": aa.total_tokens - bb.total_tokens,
+                "cost_usd": aa.cost_usd - bb.cost_usd,
+                "latency_ms": aa.latency_ms - bb.latency_ms,
+                "score": (a.score - b.score)
+                         if b is not None and a is not None
+                         and b.score is not None and a.score is not None
+                         else None,
+            },
+            "regressions": problems,
+        })
+    rows.sort(key=lambda r: (not r["regressions"],
+                             -abs(r["delta"]["cost_usd"]),
+                             -abs(r["delta"]["latency_ms"]),
+                             r["name"]))
+    return rows
+
+
 @dataclass
 class Diff:
     before: Summary
     after: Summary
     regressions: list[str] = field(default_factory=list)
     baseline: Baseline | None = None
+    case_breakdown: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         b, a = self.before, self.after
@@ -462,6 +631,11 @@ class Diff:
             "tools_removed": sorted(set(b.by_tool) - set(a.by_tool)),
             "tool_breakdown": _breakdown(b.tool_stats, a.tool_stats),
             "model_breakdown": _breakdown(b.model_stats, a.model_stats),
+            "case_breakdown": self.case_breakdown,
+            "cases_regressed": [r["name"] for r in self.case_breakdown
+                                if r["regressions"]],
+            "cases_added": sorted(set(a.case_stats) - set(b.case_stats)),
+            "cases_removed": sorted(set(b.case_stats) - set(a.case_stats)),
             "sequence_diff": list(
                 difflib.unified_diff(
                     b.tool_sequence, a.tool_sequence,
@@ -481,6 +655,8 @@ def diff_summaries(
     max_token_increase_pct: float | None = None,
     allow_new_errors: bool = False,
     baseline: Baseline | None = None,
+    per_case: bool = True,
+    score_drop_tolerance: float = 0.0,
 ) -> Diff:
     """Gate ``after`` against ``before`` (or a baseline distribution).
 
@@ -488,6 +664,13 @@ def diff_summaries(
     baseline median, but a value at or below the baseline p95 is
     within observed run-to-run variation and never regresses; errors
     likewise only regress above the baseline p95 error count.
+
+    When either run carries ``case_id`` tags and ``per_case`` is on,
+    each case is also gated on its own (pass/fail flip, score drop
+    beyond ``score_drop_tolerance``, new errors, disappearance, and
+    the same percentage limits), so one regressed case fails the
+    gate even when another case got cheaper and the total is green.
+    Per-case gating compares against the representative baseline run.
     """
     diff = Diff(before=before, after=after, baseline=baseline)
     multi = baseline is not None and baseline.runs > 1
@@ -527,4 +710,16 @@ def diff_summaries(
             f"({dict(sorted(after.error_names.items()))})"
             + (" (baseline p95)" if error_p95 is not None else "")
         )
+    if per_case and (before.case_stats or after.case_stats):
+        diff.case_breakdown = _case_breakdown(
+            before.case_stats, after.case_stats,
+            max_cost_increase_pct=max_cost_increase_pct,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
+            allow_new_errors=allow_new_errors,
+            score_drop_tolerance=score_drop_tolerance,
+        )
+        for row in diff.case_breakdown:
+            for problem in row["regressions"]:
+                diff.regressions.append(f"case {row['name']}: {problem}")
     return diff

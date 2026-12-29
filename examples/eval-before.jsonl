@@ -1,0 +1,4 @@
+{"type": "llm_call", "case_id": "refund-policy", "model": "example-model", "input_tokens": 420, "output_tokens": 110, "cost_usd": 0.0030, "latency_ms": 900}
+{"type": "case_result", "case_id": "refund-policy", "passed": true, "score": 1.0}
+{"type": "llm_call", "case_id": "address-change", "model": "example-model", "input_tokens": 300, "output_tokens": 80, "cost_usd": 0.0020, "latency_ms": 700}
+{"type": "case_result", "case_id": "address-change", "passed": true, "score": 0.9}

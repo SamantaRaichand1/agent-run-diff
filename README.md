@@ -87,7 +87,7 @@ permissions:
 steps:
   - uses: actions/checkout@v4
   # ... run your eval harness, writing traces/after.jsonl ...
-  - uses: SamantaRaichand1/agent-run-diff@v0.5.0
+  - uses: SamantaRaichand1/agent-run-diff@v0.6.0
     with:
       before: traces/baseline/        # file, or directory of past runs
       after: traces/after.jsonl
@@ -108,8 +108,34 @@ The text, JSON and Markdown reports include per-tool and per-model breakdowns
 (calls, cost, latency, errors; biggest cost change first), so a
 regression points at the tool or model that caused it.
 
+## Eval suites: per-case diff
+
+Totals can stay green while one case breaks and another gets
+cheaper. Tag every event of a case with `case_id` (aliases `case`,
+`test_case`, `example_id`, `eval_case`; OTel spans may use the
+`eval.case_id` / `gen_ai.eval.case_id` attributes) and put the
+outcome on any event of the case:
+
+```json
+{"type": "llm_call", "case_id": "refund-policy", "model": "example-model", "cost_usd": 0.003, "latency_ms": 900}
+{"type": "case_result", "case_id": "refund-policy", "passed": true, "score": 1.0}
+```
+
+Reports then include a per-case table (regressed cases first), and
+a case regresses the gate when it flips pass → fail, its score
+drops (`--score-drop-tolerance` allows small drops), it gains
+errors, it disappears from the candidate run, or it crosses the
+same cost/latency/token limits as the whole run — even if the
+totals are within limits. New cases are reported but never fail
+the gate. `--no-per-case` turns this off. Try it:
+
+```bash
+agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
+# totals +14% cost (green), but address-change flipped to FAIL -> exit 2
+```
+
 ## Roadmap
 
-- Per-case diff for eval suites (which cases regressed, not just totals)
+- Statistical significance for baseline directories (is the shift real?)
 
 MIT licensed. Built with AI assistance.

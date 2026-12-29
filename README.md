@@ -72,6 +72,32 @@ variation and never regresses (errors gate against the p95 error
 count). The report's "before" column is the median-cost run, and the
 JSON output includes the full baseline distribution.
 
+## GitHub Action
+
+Use the repository directly as a composite action — no install step.
+It posts the Markdown diff as a PR comment (updated in place on
+re-runs, never duplicated), writes it to the job summary, and fails
+the check when a limit is crossed:
+
+```yaml
+permissions:
+  contents: read
+  pull-requests: write   # for the PR comment
+
+steps:
+  - uses: actions/checkout@v4
+  # ... run your eval harness, writing traces/after.jsonl ...
+  - uses: SamantaRaichand1/agent-run-diff@v0.5.0
+    with:
+      before: traces/baseline/        # file, or directory of past runs
+      after: traces/after.jsonl
+      max-cost-increase-pct: "10"     # optional; defaults match the CLI
+      # comment: "false"              # skip the PR comment
+      # fail-on-regression: "false"   # report only, never fail
+```
+
+Outputs: `exit-code` (0/2) and `regressed` (`true`/`false`).
+
 ## Development
 
 ```bash
@@ -84,6 +110,6 @@ regression points at the tool or model that caused it.
 
 ## Roadmap
 
-- GitHub Action wrapper posting the diff as a PR comment
+- Per-case diff for eval suites (which cases regressed, not just totals)
 
 MIT licensed. Built with AI assistance.

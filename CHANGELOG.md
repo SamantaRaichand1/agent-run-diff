@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0
+- GitHub Action wrapper: use the repo directly as a composite action.
+  It runs the diff, writes the Markdown report to the job summary,
+  posts/updates it as a single PR comment (marker-based upsert, no
+  comment spam on re-runs), and fails the check on regression.
+  Inputs mirror the CLI flags; `comment: false` or
+  `fail-on-regression: false` opt out of either behaviour.
+
 ## 0.4.0
 - Baseline directories: pass a directory of past runs instead of one
   baseline file. Gating compares against the baseline median, but a

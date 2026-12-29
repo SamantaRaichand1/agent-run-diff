@@ -72,6 +72,18 @@ variation and never regresses (errors gate against the p95 error
 count). The report's "before" column is the median-cost run, and the
 JSON output includes the full baseline distribution.
 
+With a baseline directory the report also shows how unusual the
+candidate is against the baseline runs: an empirical rank p-value
+(`(1 + #{baseline >= candidate}) / (n + 1)`, no distributional
+assumption) and a z-score per metric, in text/Markdown and under
+`significance` in JSON. Add `--significance-alpha 0.05` to require
+statistical significance before a metric over its limit fails CI:
+a non-significant increase becomes a warning instead of a
+regression (errors and per-case regressions always fail). Note the
+p-value floor is `1 / (n + 1)`, so alpha 0.05 needs at least 19
+baseline runs; with fewer, pick a larger alpha or collect more
+baseline runs.
+
 ## GitHub Action
 
 Use the repository directly as a composite action — no install step.
@@ -87,7 +99,7 @@ permissions:
 steps:
   - uses: actions/checkout@v4
   # ... run your eval harness, writing traces/after.jsonl ...
-  - uses: SamantaRaichand1/agent-run-diff@v0.6.0
+  - uses: SamantaRaichand1/agent-run-diff@v0.7.0
     with:
       before: traces/baseline/        # file, or directory of past runs
       after: traces/after.jsonl
@@ -136,6 +148,7 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Statistical significance for baseline directories (is the shift real?)
+- Candidate directories too (compare two distributions, not one candidate)
+- Per-case significance across baseline runs
 
 MIT licensed. Built with AI assistance.

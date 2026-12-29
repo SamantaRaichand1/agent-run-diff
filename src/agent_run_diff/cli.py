@@ -93,19 +93,35 @@ def _case_lines(rows: list[dict]) -> list[str]:
     return lines
 
 
+def _significance_text(diff: Diff) -> str:
+    parts = []
+    for label, metric in (("cost", "cost_usd"), ("latency", "latency_ms"),
+                          ("tokens", "total_tokens"), ("errors", "errors")):
+        sig = diff.significance.get(metric)
+        if not sig or sig["empirical_p"] is None:
+            continue
+        z = f", z={sig['z_score']:+.2f}" if sig["z_score"] is not None else ""
+        parts.append(f"{label} p={sig['empirical_p']:.3f}{z}")
+    return "; ".join(parts)
+
+
 def _baseline_lines(diff: Diff) -> list[str]:
     if not diff.baseline or diff.baseline.runs <= 1:
         return []
     m = diff.baseline.stats
-    return [
+    lines = [
         f"baseline: {diff.baseline.runs} runs "
         f"(before = median-cost run; gating vs median, p95 = observed variation)",
         f"  cost_usd median {m['cost_usd']['median']:.6f} p95 {m['cost_usd']['p95']:.6f}; "
         f"latency_ms median {m['latency_ms']['median']:g} p95 {m['latency_ms']['p95']:g}; "
         f"tokens median {m['total_tokens']['median']:g} p95 {m['total_tokens']['p95']:g}; "
         f"errors median {m['errors']['median']:g} p95 {m['errors']['p95']:g}",
-        "",
     ]
+    significance = _significance_text(diff)
+    if significance:
+        lines.append(f"  candidate vs baseline (empirical p, z): {significance}")
+    lines.append("")
+    return lines
 
 
 def render_text(diff: Diff) -> str:
@@ -133,6 +149,8 @@ def render_text(diff: Diff) -> str:
     lines += _breakdown_lines("per-model changes:", data["model_breakdown"])
     if data["sequence_diff"]:
         lines += ["", "tool sequence diff:", *data["sequence_diff"]]
+    if diff.warnings:
+        lines += ["", "WARNINGS:"] + [f"- {w}" for w in diff.warnings]
     if diff.regressions:
         lines += ["", "REGRESSIONS:"] + [f"- {r}" for r in diff.regressions]
     else:
@@ -223,6 +241,10 @@ def render_markdown(diff: Diff) -> str:
                   f"latency p95 {m['latency_ms']['p95']:g} ms, "
                   f"tokens p95 {m['total_tokens']['p95']:g}, "
                   f"errors p95 {m['errors']['p95']:g})._"]
+        significance = _significance_text(diff)
+        if significance:
+            lines += ["", f"_Candidate vs baseline (empirical p, z): "
+                      f"{significance}._"]
     if data["tools_added"]:
         lines += ["", "**Tools added:** "
                   + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_added"])]
@@ -235,6 +257,9 @@ def render_markdown(diff: Diff) -> str:
     if data["sequence_diff"]:
         lines += ["", "### Tool sequence diff", "", "```diff",
                   *data["sequence_diff"], "```"]
+    if diff.warnings:
+        lines += ["", "### Warnings", ""]
+        lines += [f"- {_md_cell(w)}" for w in diff.warnings]
     if diff.regressions:
         lines += ["", "### Regressions", ""]
         lines += [f"- {_md_cell(r)}" for r in diff.regressions]
@@ -279,7 +304,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--score-drop-tolerance", type=float, default=0.0,
                         help="allowed per-case score drop before it regresses "
                              "(default 0: any drop)")
+    parser.add_argument("--significance-alpha", type=float, default=None,
+                        metavar="ALPHA",
+                        help="with a baseline directory, a metric over its "
+                             "limit only regresses when its empirical "
+                             "p-value vs the baseline runs is <= ALPHA "
+                             "(e.g. 0.05 needs >=19 baseline runs); "
+                             "otherwise it is a warning")
     args = parser.parse_args(argv)
+    if (args.significance_alpha is not None
+            and not 0.0 < args.significance_alpha < 1.0):
+        parser.error("--significance-alpha must be between 0 and 1 (exclusive)")
     try:
         baseline = load_baseline(args.before)
         diff = diff_summaries(
@@ -292,6 +327,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_new_errors=args.allow_new_errors,
             per_case=not args.no_per_case,
             score_drop_tolerance=args.score_drop_tolerance,
+            significance_alpha=args.significance_alpha,
         )
     except TraceError as exc:
         print(f"error: {exc}", file=sys.stderr)

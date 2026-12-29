@@ -42,6 +42,14 @@ inputs:
     description: Allowed per-case score drop before it regresses.
     required: false
     default: "0"
+  significance-alpha:
+    description: >-
+      With a baseline directory, a metric over its limit only
+      regresses when its empirical p-value vs the baseline runs is
+      at most this alpha (e.g. "0.05", needs >=19 baseline runs).
+      Empty (default) disables significance gating.
+    required: false
+    default: ""
   comment:
     description: >-
       Post (or update) the Markdown diff as a pull-request comment.
@@ -80,6 +88,7 @@ runs:
         ALLOW_NEW_ERRORS: ${{ inputs.allow-new-errors }}
         PER_CASE: ${{ inputs.per-case }}
         SCORE_DROP_TOLERANCE: ${{ inputs.score-drop-tolerance }}
+        SIGNIFICANCE_ALPHA: ${{ inputs.significance-alpha }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         set -u
@@ -96,6 +105,9 @@ runs:
           args+=(--no-per-case)
         fi
         args+=(--score-drop-tolerance "$SCORE_DROP_TOLERANCE")
+        if [ -n "$SIGNIFICANCE_ALPHA" ]; then
+          args+=(--significance-alpha "$SIGNIFICANCE_ALPHA")
+        fi
         report="$RUNNER_TEMP/agent-run-diff-report.md"
         set +e
         PYTHONPATH="$ACTION_PATH/src" python3 -m agent_run_diff.cli \

@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.0
+- Candidate directories: the "after" side may also be a directory of
+  runs (`agent-run-diff baseline-runs/ candidate-runs/`). Gating uses
+  the candidate **median** per metric (errors included), so one
+  unlucky candidate run warns about spread/flakiness instead of
+  failing CI; the report's "after" column is the median-cost run and
+  JSON gains the full `candidate` distribution. Significance gains a
+  Mann-Whitney U two-sample p-value (`mann_whitney_p`, exact for
+  small samples) when the candidate is several runs, and
+  `--significance-alpha` uses it when available — 5v5 runs can reach
+  p=0.004, where the empirical p-value floor needed 19 baseline runs.
+  Per-case pass-rates across all runs: a case that always passed in
+  the baseline but fails (or is missing) in at least half the
+  candidate runs regresses; a minority is a flakiness warning.
+  Example directories under `examples/baseline-runs/` and
+  `examples/candidate-runs/`. Single-file behaviour is unchanged.
+
 ## 0.7.0
 - Statistical significance for baseline directories: reports show
   the candidate's empirical rank p-value and z-score per metric

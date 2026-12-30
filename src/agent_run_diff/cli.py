@@ -11,7 +11,8 @@ import html
 import json
 import sys
 
-from .core import Diff, TraceError, diff_summaries, load_baseline, load_trace
+from .core import (Diff, TraceError, diff_summaries, load_baseline,
+                   load_candidate)
 
 
 def _fmt_pct(value: float | None) -> str:
@@ -98,25 +99,37 @@ def _significance_text(diff: Diff) -> str:
     for label, metric in (("cost", "cost_usd"), ("latency", "latency_ms"),
                           ("tokens", "total_tokens"), ("errors", "errors")):
         sig = diff.significance.get(metric)
-        if not sig or sig["empirical_p"] is None:
+        if not sig or (sig["empirical_p"] is None
+                       and sig.get("mann_whitney_p") is None):
             continue
         z = f", z={sig['z_score']:+.2f}" if sig["z_score"] is not None else ""
-        parts.append(f"{label} p={sig['empirical_p']:.3f}{z}")
+        mw = (f", Mann-Whitney p={sig['mann_whitney_p']:.3f}"
+              if sig.get("mann_whitney_p") is not None else "")
+        emp = (f"p={sig['empirical_p']:.3f}"
+               if sig["empirical_p"] is not None else "p=n/a (single baseline)")
+        parts.append(f"{label} {emp}{mw}{z}")
     return "; ".join(parts)
 
 
-def _baseline_lines(diff: Diff) -> list[str]:
-    if not diff.baseline or diff.baseline.runs <= 1:
+def _run_set_lines(label: str, run_set, column: str) -> list[str]:
+    if not run_set or run_set.runs <= 1:
         return []
-    m = diff.baseline.stats
-    lines = [
-        f"baseline: {diff.baseline.runs} runs "
-        f"(before = median-cost run; gating vs median, p95 = observed variation)",
+    m = run_set.stats
+    return [
+        f"{label}: {run_set.runs} runs "
+        f"({column} = median-cost run; gating vs median, p95 = observed variation)",
         f"  cost_usd median {m['cost_usd']['median']:.6f} p95 {m['cost_usd']['p95']:.6f}; "
         f"latency_ms median {m['latency_ms']['median']:g} p95 {m['latency_ms']['p95']:g}; "
         f"tokens median {m['total_tokens']['median']:g} p95 {m['total_tokens']['p95']:g}; "
         f"errors median {m['errors']['median']:g} p95 {m['errors']['p95']:g}",
     ]
+
+
+def _baseline_lines(diff: Diff) -> list[str]:
+    lines = _run_set_lines("baseline", diff.baseline, "before")
+    lines += _run_set_lines("candidate", diff.candidate, "after")
+    if not lines:
+        return []
     significance = _significance_text(diff)
     if significance:
         lines.append(f"  candidate vs baseline (empirical p, z): {significance}")
@@ -234,13 +247,18 @@ def render_markdown(diff: Diff) -> str:
              f"| Latency (ms) | {b['latency_ms']:g} | {a['latency_ms']:g} "
              f"| {_fmt_pct(d['latency_ms_pct'])} |",
              f"| Errors | {b['errors']} | {a['errors']} | {d['errors']:+d} |"]
-    if diff.baseline and diff.baseline.runs > 1:
-        m = diff.baseline.stats
-        lines += ["", f"_Baseline: {diff.baseline.runs} runs; before = median-cost "
-                  f"run, gating vs median (cost p95 {m['cost_usd']['p95']:.6f}, "
-                  f"latency p95 {m['latency_ms']['p95']:g} ms, "
-                  f"tokens p95 {m['total_tokens']['p95']:g}, "
-                  f"errors p95 {m['errors']['p95']:g})._"]
+    for label, run_set, column in (("Baseline", diff.baseline, "before"),
+                                   ("Candidate", diff.candidate, "after")):
+        if run_set and run_set.runs > 1:
+            m = run_set.stats
+            lines += ["", f"_{label}: {run_set.runs} runs; {column} = "
+                      f"median-cost run, gating vs median (cost p95 "
+                      f"{m['cost_usd']['p95']:.6f}, latency p95 "
+                      f"{m['latency_ms']['p95']:g} ms, tokens p95 "
+                      f"{m['total_tokens']['p95']:g}, errors p95 "
+                      f"{m['errors']['p95']:g})._"]
+    if (diff.baseline and diff.baseline.runs > 1) or (
+            diff.candidate and diff.candidate.runs > 1):
         significance = _significance_text(diff)
         if significance:
             lines += ["", f"_Candidate vs baseline (empirical p, z): "
@@ -293,7 +311,7 @@ def main(argv: list[str] | None = None) -> int:
         description="Compare two LLM/agent run traces (JSONL) and gate regressions.",
     )
     parser.add_argument("before", help="baseline trace file, or a directory of baseline runs")
-    parser.add_argument("after", help="candidate trace (.jsonl)")
+    parser.add_argument("after", help="candidate trace file, or a directory of candidate runs")
     parser.add_argument("--format", choices=["text", "json", "html", "markdown"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
@@ -306,10 +324,11 @@ def main(argv: list[str] | None = None) -> int:
                              "(default 0: any drop)")
     parser.add_argument("--significance-alpha", type=float, default=None,
                         metavar="ALPHA",
-                        help="with a baseline directory, a metric over its "
-                             "limit only regresses when its empirical "
-                             "p-value vs the baseline runs is <= ALPHA "
-                             "(e.g. 0.05 needs >=19 baseline runs); "
+                        help="with a baseline and/or candidate directory, a "
+                             "metric over its limit only regresses when "
+                             "its p-value vs the baseline runs is <= ALPHA "
+                             "(Mann-Whitney when both sides are directories; "
+                             "empirical p=0.05 needs >=19 baseline runs); "
                              "otherwise it is a warning")
     args = parser.parse_args(argv)
     if (args.significance_alpha is not None
@@ -317,10 +336,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--significance-alpha must be between 0 and 1 (exclusive)")
     try:
         baseline = load_baseline(args.before)
+        candidate = load_candidate(args.after)
         diff = diff_summaries(
             baseline.representative,
-            load_trace(args.after),
+            candidate.representative,
             baseline=baseline,
+            candidate=candidate,
             max_cost_increase_pct=args.max_cost_increase_pct,
             max_latency_increase_pct=args.max_latency_increase_pct,
             max_token_increase_pct=args.max_token_increase_pct,

@@ -9,7 +9,9 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
 import sys
+import xml.etree.ElementTree as ET
 
 from .core import (Diff, TraceError, diff_summaries, load_baseline,
                    load_candidate)
@@ -305,6 +307,78 @@ pre{{background:#111;color:#eee;padding:1rem;border-radius:.5rem;overflow-x:auto
 """
 
 
+_XML_UNSAFE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def _xml_text(value: object) -> str:
+    """Strip characters XML 1.0 cannot carry (trace text is untrusted)."""
+    return _XML_UNSAFE.sub("", str(value))
+
+
+def render_junit(diff: Diff) -> str:
+    """Render JUnit XML for CI test reporters (GitLab, Jenkins, Azure…).
+
+    One testcase for the aggregate gate plus one per eval case, so a
+    regressed case shows up as a named failing test in the CI UI.
+    Warnings ride in ``system-out``; they never fail a testcase.
+    """
+    data = diff.to_dict()
+    cases = data["case_breakdown"]
+    aggregate_failures = [r for r in diff.regressions
+                          if not r.startswith("case ")]
+    failures = (1 if aggregate_failures else 0) + sum(
+        1 for row in cases if row["regressions"])
+    suite = ET.Element("testsuite", {
+        "name": "agent-run-diff",
+        "tests": str(1 + len(cases)),
+        "failures": str(failures),
+        "errors": "0",
+        "skipped": "0",
+        "time": f"{data['after']['latency_ms'] / 1000:.3f}",
+    })
+
+    def testcase(name: str, classname: str, latency_ms: float,
+                 problems: list[str], detail: str) -> None:
+        case = ET.SubElement(suite, "testcase", {
+            "name": _xml_text(name),
+            "classname": classname,
+            "time": f"{latency_ms / 1000:.3f}",
+        })
+        for problem in problems:
+            failure = ET.SubElement(case, "failure", {
+                "message": _xml_text(problem),
+                "type": "regression",
+            })
+            failure.text = _xml_text(detail)
+
+    b, a, d = data["before"], data["after"], data["delta"]
+    testcase(
+        "aggregate", "agent-run-diff", a["latency_ms"], aggregate_failures,
+        f"events {b['events']}->{a['events']}, "
+        f"tokens {b['total_tokens']:g}->{a['total_tokens']:g} "
+        f"({_fmt_pct(d['total_tokens_pct'])}), "
+        f"cost_usd {b['cost_usd']:.6f}->{a['cost_usd']:.6f} "
+        f"({_fmt_pct(d['cost_usd_pct'])}), "
+        f"latency_ms {b['latency_ms']:g}->{a['latency_ms']:g} "
+        f"({_fmt_pct(d['latency_ms_pct'])}), "
+        f"errors {b['errors']}->{a['errors']}")
+    for row in cases:
+        after = row["after"] or {}
+        testcase(
+            row["name"], "agent-run-diff.cases",
+            after.get("latency_ms", 0.0), row["regressions"],
+            f"outcome {_outcome(row['before'])}->{_outcome(row['after'])}, "
+            f"cost_usd {(row['before'] or {}).get('cost_usd', 0.0):.6f}"
+            f"->{after.get('cost_usd', 0.0):.6f}, "
+            f"errors {(row['before'] or {}).get('errors', 0)}"
+            f"->{after.get('errors', 0)}")
+    if diff.warnings:
+        out = ET.SubElement(suite, "system-out")
+        out.text = _xml_text("\n".join(f"warning: {w}" for w in diff.warnings))
+    ET.indent(suite)
+    return ET.tostring(suite, encoding="unicode", xml_declaration=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-run-diff",
@@ -312,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("before", help="baseline trace file, or a directory of baseline runs")
     parser.add_argument("after", help="candidate trace file, or a directory of candidate runs")
-    parser.add_argument("--format", choices=["text", "json", "html", "markdown"], default="text")
+    parser.add_argument("--format", choices=["text", "json", "html", "markdown", "junit"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
     parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
@@ -359,6 +433,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_html(diff))
     elif args.format == "markdown":
         print(render_markdown(diff))
+    elif args.format == "junit":
+        print(render_junit(diff))
     else:
         print(render_text(diff))
     return 2 if diff.regressions else 0

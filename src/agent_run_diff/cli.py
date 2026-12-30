@@ -379,6 +379,70 @@ def render_junit(diff: Diff) -> str:
     return ET.tostring(suite, encoding="unicode", xml_declaration=True)
 
 
+def _gh_data(value: object) -> str:
+    """Escape workflow-command data (trace text is untrusted).
+
+    Per GitHub's workflow-command rules, ``%``, CR and LF must be
+    percent-escaped or a crafted case/tool name could inject extra
+    commands (e.g. ``::set-output``) into the runner log.
+    """
+    return (str(value).replace("%", "%25")
+            .replace("\r", "%0D").replace("\n", "%0A"))
+
+
+def _gh_property(value: object) -> str:
+    """Escape a workflow-command property value (also ``:`` and ``,``)."""
+    return _gh_data(value).replace(":", "%3A").replace(",", "%2C")
+
+
+# GitHub only surfaces a limited number of annotations per step in the
+# UI; cap each kind and summarise the overflow in one final annotation.
+MAX_ANNOTATIONS_PER_KIND = 50
+
+
+def _annotations(kind: str, title: str, messages: list[str]) -> list[str]:
+    lines = [f"::{kind} title={_gh_property(title)}::{_gh_data(m)}"
+             for m in messages[:MAX_ANNOTATIONS_PER_KIND]]
+    hidden = len(messages) - MAX_ANNOTATIONS_PER_KIND
+    if hidden > 0:
+        lines.append(
+            f"::{kind} title={_gh_property(title)}::"
+            f"… and {hidden} more (see --format json)")
+    return lines
+
+
+def render_github(diff: Diff) -> str:
+    """Render GitHub Actions workflow commands (``--format github``).
+
+    Regressions become ``::error`` annotations and warnings
+    ``::warning`` ones, so they surface in the Actions UI and on the
+    PR checks tab even when nobody opens the step log; a ``::notice``
+    carries the headline metrics either way. Exit codes are unchanged,
+    so the step still fails on regression.
+    """
+    data = diff.to_dict()
+    b, a, d = data["before"], data["after"], data["delta"]
+    summary = (
+        f"events {b['events']}->{a['events']}, "
+        f"tokens {b['total_tokens']:g}->{a['total_tokens']:g} "
+        f"({_fmt_pct(d['total_tokens_pct'])}), "
+        f"cost_usd {b['cost_usd']:.6f}->{a['cost_usd']:.6f} "
+        f"({_fmt_pct(d['cost_usd_pct'])}), "
+        f"latency_ms {b['latency_ms']:g}->{a['latency_ms']:g} "
+        f"({_fmt_pct(d['latency_ms_pct'])}), "
+        f"errors {b['errors']}->{a['errors']}")
+    verdict = (f"{len(diff.regressions)} regression(s) over the "
+               f"configured limits" if diff.regressions
+               else "no regressions over the configured limits")
+    lines = [f"::notice title={_gh_property('agent-run-diff')}::"
+             f"{_gh_data(verdict + ': ' + summary)}"]
+    lines += _annotations("warning", "agent-run-diff warning",
+                          diff.warnings)
+    lines += _annotations("error", "agent-run-diff regression",
+                          diff.regressions)
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-run-diff",
@@ -386,7 +450,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("before", help="baseline trace file, or a directory of baseline runs")
     parser.add_argument("after", help="candidate trace file, or a directory of candidate runs")
-    parser.add_argument("--format", choices=["text", "json", "html", "markdown", "junit"], default="text")
+    parser.add_argument("--format", choices=["text", "json", "html", "markdown", "junit", "github"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
     parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
@@ -435,6 +499,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_markdown(diff))
     elif args.format == "junit":
         print(render_junit(diff))
+    elif args.format == "github":
+        print(render_github(diff))
     else:
         print(render_text(diff))
     return 2 if diff.regressions else 0

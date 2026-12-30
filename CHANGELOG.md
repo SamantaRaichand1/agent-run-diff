@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0
+- `--format github`: GitHub Actions workflow commands. Regressions
+  become `::error` annotations and warnings `::warning` ones, so they
+  surface in the Actions UI / PR checks tab without opening the step
+  log; a `::notice` carries the headline metrics either way. Trace
+  text is percent-escaped (`%`, CR, LF; `:`/`,` in titles) so a
+  crafted case or tool name cannot inject workflow commands, and
+  annotations are capped per kind with an overflow summary. Exit
+  codes unchanged.
+
 ## 0.9.0
 - `--format junit`: JUnit XML for CI test reporters (GitLab, Jenkins,
   Azure DevOps). One testcase for the aggregate gate plus one per eval

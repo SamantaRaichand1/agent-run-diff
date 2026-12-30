@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.9.0
+- `--format junit`: JUnit XML for CI test reporters (GitLab, Jenkins,
+  Azure DevOps). One testcase for the aggregate gate plus one per eval
+  case, so a regressed case appears as a named failing test; warnings
+  ride in `system-out` and never fail a testcase. Exit codes unchanged.
+
 ## 0.8.0
 - Candidate directories: the "after" side may also be a directory of
   runs (`agent-run-diff baseline-runs/ candidate-runs/`). Gating uses

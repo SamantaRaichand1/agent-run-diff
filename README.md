@@ -51,6 +51,7 @@ agent-run-diff examples/baseline-runs examples/candidate-runs  # both sides
 agent-run-diff before.jsonl after.jsonl --format json
 agent-run-diff before.jsonl after.jsonl --format html > report.html
 agent-run-diff before.jsonl after.jsonl --format markdown > report.md  # PR comment
+agent-run-diff before.jsonl after.jsonl --format junit > report.xml  # CI test reporter
 agent-run-diff before.jsonl after.jsonl \
   --max-cost-increase-pct 10 --max-token-increase-pct 10 \
   --max-latency-increase-pct 25

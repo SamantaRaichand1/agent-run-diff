@@ -1,0 +1,3 @@
+{"type": "tool_call", "name": "search", "latency_ms": 120, "cost_usd": 0.001}
+{"type": "llm_call", "model": "example-model", "input_tokens": 800, "output_tokens": 200, "latency_ms": 1000, "cost_usd": 0.011, "case_id": "refund-policy"}
+{"type": "case_result", "case_id": "refund-policy", "passed": true, "score": 1.0}

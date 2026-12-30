@@ -15,7 +15,9 @@ inputs:
       for median/p95 gating.
     required: true
   after:
-    description: Candidate trace file produced by this change.
+    description: >-
+      Candidate trace file produced by this change, or a directory of
+      candidate runs for median gating (outlier runs warn, not fail).
     required: true
   max-cost-increase-pct:
     description: Maximum allowed cost increase, in percent.
@@ -44,9 +46,10 @@ inputs:
     default: "0"
   significance-alpha:
     description: >-
-      With a baseline directory, a metric over its limit only
-      regresses when its empirical p-value vs the baseline runs is
-      at most this alpha (e.g. "0.05", needs >=19 baseline runs).
+      With a baseline and/or candidate directory, a metric over its
+      limit only regresses when its p-value vs the baseline runs is
+      at most this alpha (Mann-Whitney when both sides are
+      directories; empirical p=0.05 needs >=19 baseline runs).
       Empty (default) disables significance gating.
     required: false
     default: ""

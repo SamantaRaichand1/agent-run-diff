@@ -47,6 +47,7 @@ errors. See `examples/otel.json`.
 ```bash
 agent-run-diff examples/before.jsonl examples/after.jsonl
 agent-run-diff baseline-runs/ after.jsonl   # directory of past runs
+agent-run-diff examples/baseline-runs examples/candidate-runs  # both sides
 agent-run-diff before.jsonl after.jsonl --format json
 agent-run-diff before.jsonl after.jsonl --format html > report.html
 agent-run-diff before.jsonl after.jsonl --format markdown > report.md  # PR comment
@@ -84,6 +85,24 @@ p-value floor is `1 / (n + 1)`, so alpha 0.05 needs at least 19
 baseline runs; with fewer, pick a larger alpha or collect more
 baseline runs.
 
+The candidate side can be a directory too — run your eval harness
+several times on the PR and gate on the candidate **median**, so one
+unlucky run warns about spread/flakiness instead of failing CI
+(errors gate on the median error count the same way). With both
+sides as directories the report adds a **Mann-Whitney U** two-sample
+p-value per metric (exact for small samples), and
+`--significance-alpha` uses it when available: 5 baseline vs 5
+candidate runs can reach p=0.004, no 19-run floor. Per-case
+pass-rates are tracked across all runs — a case that always passed
+in the baseline but fails (or disappears) in at least half the
+candidate runs regresses the gate; a minority of failures is
+reported as flaky. Try the bundled example (one expensive outlier
+run and one flaky case, both warnings, exit 0):
+
+```bash
+agent-run-diff examples/baseline-runs examples/candidate-runs
+```
+
 ## GitHub Action
 
 Use the repository directly as a composite action — no install step.
@@ -99,10 +118,10 @@ permissions:
 steps:
   - uses: actions/checkout@v4
   # ... run your eval harness, writing traces/after.jsonl ...
-  - uses: SamantaRaichand1/agent-run-diff@v0.7.0
+  - uses: SamantaRaichand1/agent-run-diff@v0.8.0
     with:
       before: traces/baseline/        # file, or directory of past runs
-      after: traces/after.jsonl
+      after: traces/after.jsonl       # file, or directory of candidate runs
       max-cost-increase-pct: "10"     # optional; defaults match the CLI
       # comment: "false"              # skip the PR comment
       # fail-on-regression: "false"   # report only, never fail
@@ -148,7 +167,7 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Candidate directories too (compare two distributions, not one candidate)
-- Per-case significance across baseline runs
+- Per-case score distributions across runs (median score, score p-values)
+- Cost attribution by prompt/template version
 
 MIT licensed. Built with AI assistance.

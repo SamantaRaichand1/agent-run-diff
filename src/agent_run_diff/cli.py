@@ -7,12 +7,14 @@ limit, 1 = usage or trace-parsing error.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import html
 import json
 import re
 import sys
 import xml.etree.ElementTree as ET
 
+from . import __version__
 from .core import (Diff, TraceError, diff_summaries, load_baseline,
                    load_candidate)
 
@@ -443,6 +445,102 @@ def render_github(diff: Diff) -> str:
     return "\n".join(lines)
 
 
+def render_sarif(diff: Diff, after: str) -> str:
+    """Render SARIF 2.1.0 (``--format sarif``) for code-scanning UIs.
+
+    Regressions become ``error`` results and warnings ``warning`` ones,
+    so uploading the file (e.g. GitHub's ``upload-sarif``) tracks agent
+    regressions alongside static-analysis alerts, and a clean run's
+    empty ``results`` clears the previous ones. A regression has no
+    source line, so each result points at the candidate trace itself
+    (``after``, line 1) — the artifact that regressed. The message
+    hash in ``partialFingerprints`` keeps an alert's identity stable
+    across runs while its numbers move. Exit codes are unchanged.
+    """
+    data = diff.to_dict()
+    b, a, d = data["before"], data["after"], data["delta"]
+
+    def result(rule_id: str, level: str, kind: str, message: str) -> dict:
+        return {
+            "ruleId": rule_id,
+            "level": level,
+            "kind": kind,
+            "message": {"text": message},
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": {"uri": after},
+                    "region": {"startLine": 1},
+                },
+            }],
+            "partialFingerprints": {
+                "agentRunDiffMessage/v1": hashlib.sha256(
+                    re.sub(r"[-+]?\d[\d,]*(?:\.\d+)?", "#", message)
+                    .encode("utf-8")).hexdigest(),
+            },
+        }
+
+    log = {
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {
+                "name": "agent-run-diff",
+                "version": __version__,
+                "semanticVersion": __version__,
+                "informationUri":
+                    "https://github.com/SamantaRaichand1/agent-run-diff",
+                "rules": [
+                    {
+                        "id": "regression",
+                        "name": "AgentRunRegression",
+                        "shortDescription": {"text":
+                            "Agent run regressed over a configured limit"},
+                        "fullDescription": {"text":
+                            "Cost, latency, tokens, errors, or an eval "
+                            "case crossed the configured regression "
+                            "limit versus the baseline run."},
+                        "defaultConfiguration": {"level": "error"},
+                    },
+                    {
+                        "id": "warning",
+                        "name": "AgentRunWarning",
+                        "shortDescription": {"text":
+                            "Agent run warning (not gated)"},
+                        "fullDescription": {"text":
+                            "A change worth seeing that does not fail "
+                            "the gate: flaky cases, spread across "
+                            "candidate runs, or a metric over its limit "
+                            "without statistical significance."},
+                        "defaultConfiguration": {"level": "warning"},
+                    },
+                ],
+            }},
+            "invocations": [{
+                "executionSuccessful": True,
+                "properties": {
+                    "regressions": len(diff.regressions),
+                    "warnings": len(diff.warnings),
+                    "summary":
+                        f"events {b['events']}->{a['events']}, "
+                        f"tokens {b['total_tokens']:g}->{a['total_tokens']:g} "
+                        f"({_fmt_pct(d['total_tokens_pct'])}), "
+                        f"cost_usd {b['cost_usd']:.6f}->{a['cost_usd']:.6f} "
+                        f"({_fmt_pct(d['cost_usd_pct'])}), "
+                        f"latency_ms {b['latency_ms']:g}->{a['latency_ms']:g} "
+                        f"({_fmt_pct(d['latency_ms_pct'])}), "
+                        f"errors {b['errors']}->{a['errors']}",
+                },
+            }],
+            "results":
+                [result("regression", "error", "fail", m)
+                 for m in diff.regressions]
+                + [result("warning", "warning", "informational", m)
+                   for m in diff.warnings],
+        }],
+    }
+    return json.dumps(log, indent=2)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="agent-run-diff",
@@ -450,7 +548,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("before", help="baseline trace file, or a directory of baseline runs")
     parser.add_argument("after", help="candidate trace file, or a directory of candidate runs")
-    parser.add_argument("--format", choices=["text", "json", "html", "markdown", "junit", "github"], default="text")
+    parser.add_argument("--format", choices=["text", "json", "html", "markdown", "junit", "github", "sarif"], default="text")
     parser.add_argument("--max-cost-increase-pct", type=float, default=20.0)
     parser.add_argument("--max-latency-increase-pct", type=float, default=50.0)
     parser.add_argument("--max-token-increase-pct", type=float, default=20.0)
@@ -501,6 +599,8 @@ def main(argv: list[str] | None = None) -> int:
         print(render_junit(diff))
     elif args.format == "github":
         print(render_github(diff))
+    elif args.format == "sarif":
+        print(render_sarif(diff, args.after))
     else:
         print(render_text(diff))
     return 2 if diff.regressions else 0

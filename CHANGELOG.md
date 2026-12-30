@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.11.0
+- `--format sarif`: SARIF 2.1.0 for code-scanning UIs (e.g. GitHub's
+  `upload-sarif`). Regressions become `error` results and warnings
+  `warning` ones, each pointing at the candidate trace; a clean run
+  emits empty `results`, which clears previous alerts. Message-hash
+  `partialFingerprints` (numbers normalised out) keep an alert's
+  identity stable while its metrics move. Exit codes unchanged.
+
 ## 0.10.0
 - `--format github`: GitHub Actions workflow commands. Regressions
   become `::error` annotations and warnings `::warning` ones, so they

@@ -43,12 +43,16 @@ def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
                               "latency_ms": 0.0, "errors": 0}
         a = row["after"] or {"calls": 0, "cost_usd": 0.0,
                              "latency_ms": 0.0, "errors": 0}
+        share_b = row.get("cost_share_before_pct")
+        share_a = row.get("cost_share_after_pct")
+        share = (f"  share {share_b or 0:.1f}%->{share_a or 0:.1f}%"
+                 if share_b is not None or share_a is not None else "")
         lines.append(
             f"{row['name']:<24.24} "
             f"{b['calls']:>4}->{a['calls']:<4} "
             f"{b['cost_usd']:>8.6f}->{a['cost_usd']:<9.6f} "
             f"{b['latency_ms']:>8g}->{a['latency_ms']:<9g} "
-            f"{b['errors']:>4}->{a['errors']:<4}"
+            f"{b['errors']:>4}->{a['errors']:<4}{share}"
         )
     hidden = len(changed) - MAX_BREAKDOWN_ROWS
     if hidden > 0:
@@ -165,8 +169,13 @@ def render_text(diff: Diff) -> str:
     if data["tools_removed"]:
         lines.append("tools removed: " + ", ".join(data["tools_removed"]))
     lines += _case_lines(data["case_breakdown"])
+    if data["prompts_added"]:
+        lines.append("prompts added: " + ", ".join(data["prompts_added"]))
+    if data["prompts_removed"]:
+        lines.append("prompts removed: " + ", ".join(data["prompts_removed"]))
     lines += _breakdown_lines("per-tool changes:", data["tool_breakdown"])
     lines += _breakdown_lines("per-model changes:", data["model_breakdown"])
+    lines += _breakdown_lines("per-prompt changes:", data["prompt_breakdown"])
     if data["sequence_diff"]:
         lines += ["", "tool sequence diff:", *data["sequence_diff"]]
     if diff.warnings:
@@ -188,16 +197,21 @@ def _breakdown_table(title: str, rows: list[dict]) -> list[str]:
     if not changed:
         return []
     lines = ["", f"### {title}", "",
-             "| Name | Calls | Cost (USD) | Latency (ms) | Errors |",
-             "| --- | ---: | ---: | ---: | ---: |"]
+             "| Name | Calls | Cost (USD) | Cost share | Latency (ms) | Errors |",
+             "| --- | ---: | ---: | ---: | ---: | ---: |"]
     for row in changed[:MAX_BREAKDOWN_ROWS]:
         b = row["before"] or {"calls": 0, "cost_usd": 0.0,
                               "latency_ms": 0.0, "errors": 0}
         a = row["after"] or {"calls": 0, "cost_usd": 0.0,
                              "latency_ms": 0.0, "errors": 0}
+        share_b = row.get("cost_share_before_pct")
+        share_a = row.get("cost_share_after_pct")
+        share = (f"{share_b or 0:.1f}% → {share_a or 0:.1f}%"
+                 if share_b is not None or share_a is not None else "n/a")
         lines.append(
             f"| {_md_cell(row['name'])} | {b['calls']} → {a['calls']} "
             f"| {b['cost_usd']:.6f} → {a['cost_usd']:.6f} "
+            f"| {share} "
             f"| {b['latency_ms']:g} → {a['latency_ms']:g} "
             f"| {b['errors']} → {a['errors']} |"
         )
@@ -278,8 +292,15 @@ def render_markdown(diff: Diff) -> str:
         lines += ["", "**Tools removed:** "
                   + ", ".join(f"`{_md_cell(t)}`" for t in data["tools_removed"])]
     lines += _case_table(data["case_breakdown"])
+    if data["prompts_added"]:
+        lines += ["", "**Prompts added:** "
+                  + ", ".join(f"`{_md_cell(p)}`" for p in data["prompts_added"])]
+    if data["prompts_removed"]:
+        lines += ["", "**Prompts removed:** "
+                  + ", ".join(f"`{_md_cell(p)}`" for p in data["prompts_removed"])]
     lines += _breakdown_table("Per-tool changes", data["tool_breakdown"])
     lines += _breakdown_table("Per-model changes", data["model_breakdown"])
+    lines += _breakdown_table("Per-prompt changes", data["prompt_breakdown"])
     if data["sequence_diff"]:
         lines += ["", "### Tool sequence diff", "", "```diff",
                   *data["sequence_diff"], "```"]

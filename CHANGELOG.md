@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.13.0
+- Cost attribution by prompt/template version: tag events with
+  `prompt_version` (aliases `template_version`,
+  `prompt_template_version`) and optionally `prompt_name` (aliases
+  `template_name`, `prompt_template`; OTel `prompt.name` /
+  `prompt.version` attributes) and reports gain a per-prompt
+  breakdown (`name@version`) plus `prompts_added` /
+  `prompts_removed` in JSON. Every breakdown row (tool/model/
+  prompt) now carries `cost_share_before_pct` /
+  `cost_share_after_pct` — its share of the run's total cost
+  (`None` when that side's total is zero) — shown in text and
+  Markdown reports. Exit codes unchanged.
+
 ## 0.12.0
 - Per-case score distributions across runs: when either side is a
   directory, each case row in JSON gains `before_scores` /

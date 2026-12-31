@@ -583,6 +583,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-per-prompt", action="store_true",
                         help="do not gate per prompt name across versions "
                              "(prompt_name/prompt_version tags)")
+    parser.add_argument("--no-per-tool", action="store_true",
+                        help="do not gate per tool present on both sides")
     parser.add_argument("--score-drop-tolerance", type=float, default=0.0,
                         help="allowed per-case score drop before it regresses "
                              "(default 0: any drop)")
@@ -612,6 +614,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_new_errors=args.allow_new_errors,
             per_case=not args.no_per_case,
             per_prompt=not args.no_per_prompt,
+            per_tool=not args.no_per_tool,
             score_drop_tolerance=args.score_drop_tolerance,
             significance_alpha=args.significance_alpha,
         )

@@ -56,13 +56,16 @@ def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
     return lines
 
 
-def _outcome(stats: dict | None) -> str:
+def _outcome(stats: dict | None, scores: dict | None = None) -> str:
     if stats is None:
         return "-"
     parts = []
     if stats.get("passed") is not None:
         parts.append("pass" if stats["passed"] else "FAIL")
-    if stats.get("score") is not None:
+    if scores and scores.get("runs", 0) > 1:
+        parts.append(f"score median {scores['median']:g} "
+                     f"(n={scores['runs']})")
+    elif stats.get("score") is not None:
         parts.append(f"score {stats['score']:g}")
     return " ".join(parts) or "-"
 
@@ -82,7 +85,7 @@ def _case_lines(rows: list[dict]) -> list[str]:
         b, a = row["before"], row["after"]
         lines.append(
             f"{row['name']:<24.24} "
-            f"{_outcome(b):>8}->{_outcome(a):<9} "
+            f"{_outcome(b, row.get('before_scores')):>8}->" f"{_outcome(a, row.get('after_scores')):<9} "
             f"{(b or {}).get('cost_usd', 0.0):>8.6f}->"
             f"{(a or {}).get('cost_usd', 0.0):<9.6f} "
             f"{(b or {}).get('latency_ms', 0.0):>8g}->"
@@ -221,7 +224,8 @@ def _case_table(rows: list[dict]) -> list[str]:
         b, a = row["before"], row["after"]
         lines.append(
             f"| {_md_cell(row['name'])} "
-            f"| {_outcome(b)} → {_outcome(a)} "
+            f"| {_outcome(b, row.get('before_scores'))} → "
+            f"{_outcome(a, row.get('after_scores'))} "
             f"| {(b or {}).get('cost_usd', 0.0):.6f} → "
             f"{(a or {}).get('cost_usd', 0.0):.6f} "
             f"| {(b or {}).get('latency_ms', 0.0):g} → "

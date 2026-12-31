@@ -148,7 +148,14 @@ with `prompt_version` (aliases `template_version`,
 breakdown (`name@version`) with prompts added/removed — a template
 change that quietly doubled spend shows up even when the total
 gate stays green. Every breakdown row also carries its share of
-the run's total cost before and after.
+the run's total cost before and after. Each prompt *name* is also
+gated across versions (`support@v2` → `support@v3`) on the same
+cost/latency/token limits and new errors as the whole run, so one
+template's blowup fails CI even when another prompt got cheaper;
+prompt names present on only one side are reported, never gated,
+and version-only tags cannot be matched across a bump (tag
+`prompt_name` to gate). `--no-per-prompt` turns this off; JSON
+gains `prompt_gate_breakdown` and `prompts_regressed`.
 
 ## Eval suites: per-case diff
 
@@ -184,7 +191,7 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-prompt-version gating limits (fail when one template's cost
-  share jumps, even if the total is green)
+- Per-tool gating limits (fail when one tool's cost/latency jumps,
+  even if the total is green)
 
 MIT licensed. Built with AI assistance.

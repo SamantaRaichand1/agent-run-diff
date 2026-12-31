@@ -580,6 +580,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--allow-new-errors", action="store_true")
     parser.add_argument("--no-per-case", action="store_true",
                         help="do not gate/report per eval case (case_id tags)")
+    parser.add_argument("--no-per-prompt", action="store_true",
+                        help="do not gate per prompt name across versions "
+                             "(prompt_name/prompt_version tags)")
     parser.add_argument("--score-drop-tolerance", type=float, default=0.0,
                         help="allowed per-case score drop before it regresses "
                              "(default 0: any drop)")
@@ -608,6 +611,7 @@ def main(argv: list[str] | None = None) -> int:
             max_token_increase_pct=args.max_token_increase_pct,
             allow_new_errors=args.allow_new_errors,
             per_case=not args.no_per_case,
+            per_prompt=not args.no_per_prompt,
             score_drop_tolerance=args.score_drop_tolerance,
             significance_alpha=args.significance_alpha,
         )

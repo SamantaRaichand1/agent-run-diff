@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.14.0
+- Per-prompt gating: each prompt *name* is gated across versions
+  (`support@v2` -> `support@v3`) on the same cost/latency/token
+  percentage limits and new-errors rule as the whole run (and per
+  eval case), comparing the representative runs, so one template's
+  spend blowup fails the gate (exit 2) even when the total is
+  green. Multiple versions of one name on a side are merged before
+  comparing; prompt names present on only one side are reported,
+  never gated; version-only tags cannot be matched across a bump
+  (tag `prompt_name` to gate). JSON gains `prompt_gate_breakdown`
+  (regressed first, with `keys_before`/`keys_after`) and
+  `prompts_regressed`. Behaviour change for prompt-tagged traces:
+  pass `--no-per-prompt` (Action input `per-prompt: "false"`) to
+  keep the old report-only behaviour.
+
 ## 0.13.0
 - Cost attribution by prompt/template version: tag events with
   `prompt_version` (aliases `template_version`,

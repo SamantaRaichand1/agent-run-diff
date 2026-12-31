@@ -40,6 +40,12 @@ inputs:
       Gate per eval case (case_id tags) as well as on run totals.
     required: false
     default: "true"
+  per-prompt:
+    description: >-
+      Gate per prompt name across versions (prompt_name /
+      prompt_version tags) as well as on run totals.
+    required: false
+    default: "true"
   score-drop-tolerance:
     description: Allowed per-case score drop before it regresses.
     required: false
@@ -90,6 +96,7 @@ runs:
         MAX_LATENCY: ${{ inputs.max-latency-increase-pct }}
         ALLOW_NEW_ERRORS: ${{ inputs.allow-new-errors }}
         PER_CASE: ${{ inputs.per-case }}
+        PER_PROMPT: ${{ inputs.per-prompt }}
         SCORE_DROP_TOLERANCE: ${{ inputs.score-drop-tolerance }}
         SIGNIFICANCE_ALPHA: ${{ inputs.significance-alpha }}
         ACTION_PATH: ${{ github.action_path }}
@@ -106,6 +113,9 @@ runs:
         fi
         if [ "$PER_CASE" = "false" ]; then
           args+=(--no-per-case)
+        fi
+        if [ "$PER_PROMPT" = "false" ]; then
+          args+=(--no-per-prompt)
         fi
         args+=(--score-drop-tolerance "$SCORE_DROP_TOLERANCE")
         if [ -n "$SIGNIFICANCE_ALPHA" ]; then

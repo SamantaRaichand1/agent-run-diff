@@ -22,6 +22,11 @@ version (``name@version`` when both are present), so a template
 change that quietly doubled spend is visible even when the total
 gate stays green. Every breakdown row (tool/model/prompt) also
 carries its share of the run's total cost before and after.
+Prompts are also gated by *name* across versions (see
+``diff_summaries``): ``support@v2`` -> ``support@v3`` is one prompt
+whose cost/latency/token increase must stay within the same limits
+as the whole run, so tag ``prompt_name`` — version-only tags cannot
+be matched across a version bump and are reported, not gated.
 
 Eval suites: tag every event of a case with ``case_id`` (aliases
 ``case``, ``test_case``, ``example_id``, ``eval_case``) and, on any
@@ -797,6 +802,111 @@ def _case_breakdown(
     return rows
 
 
+def _prompt_name_groups(
+    stats: dict[str, GroupStats],
+) -> dict[str, tuple[GroupStats, list[str]]]:
+    """Aggregate ``name@version`` prompt stats by prompt name.
+
+    Returns name -> (merged stats, sorted version keys present).
+    A bare key with no ``@`` is its own group, so a name-only tag
+    (``faq``) gates against itself, while version-only tags
+    (``v2`` -> ``v3``) land in different groups and never gate —
+    there is no name to match them by.
+    """
+    groups: dict[str, tuple[GroupStats, list[str]]] = {}
+    for key in sorted(stats):
+        name, sep, version = key.rpartition("@")
+        if not sep or not name or not version:
+            name = key
+        merged, keys = groups.setdefault(name, (GroupStats(), []))
+        src = stats[key]
+        merged.calls += src.calls
+        merged.errors += src.errors
+        merged.input_tokens += src.input_tokens
+        merged.output_tokens += src.output_tokens
+        merged.cost_usd += src.cost_usd
+        merged.latency_ms += src.latency_ms
+        keys.append(key)
+    return groups
+
+
+def _prompt_gate_breakdown(
+    before: dict[str, GroupStats],
+    after: dict[str, GroupStats],
+    *,
+    max_cost_increase_pct: float | None,
+    max_latency_increase_pct: float | None,
+    max_token_increase_pct: float | None,
+    allow_new_errors: bool,
+) -> list[dict[str, Any]]:
+    """Per-prompt-name before/after rows with that prompt's regressions.
+
+    Gating is by name across versions, so a template bump that
+    multiplies one prompt's spend fails even when another prompt
+    got cheaper and the total is green. A prompt name present on
+    only one side (added/removed/renamed) is reported but never
+    regresses. Sorted regressed-first, then by absolute cost change.
+    """
+    before_groups = _prompt_name_groups(before)
+    after_groups = _prompt_name_groups(after)
+    rows: list[dict[str, Any]] = []
+    for name in sorted(set(before_groups) | set(after_groups)):
+        b_entry = before_groups.get(name)
+        a_entry = after_groups.get(name)
+        b = b_entry[0] if b_entry else None
+        a = a_entry[0] if a_entry else None
+        keys_before = b_entry[1] if b_entry else []
+        keys_after = a_entry[1] if a_entry else []
+        problems: list[str] = []
+        if b is not None and a is not None:
+            transition = (
+                f" ({', '.join(keys_before)} -> {', '.join(keys_after)})"
+                if keys_before != keys_after else "")
+            if not allow_new_errors and a.errors > b.errors:
+                problems.append(
+                    f"errors increased: {b.errors} -> {a.errors}{transition}")
+            for label, old, new, limit in (
+                ("cost", b.cost_usd, a.cost_usd, max_cost_increase_pct),
+                ("latency", b.latency_ms, a.latency_ms,
+                 max_latency_increase_pct),
+                ("tokens", b.total_tokens, a.total_tokens,
+                 max_token_increase_pct),
+            ):
+                if limit is None:
+                    continue
+                pct = _pct(old, new)
+                if pct is not None and pct > limit:
+                    shown = "inf" if pct == float("inf") else f"{pct:.1f}"
+                    problems.append(
+                        f"{label} increased {shown}% "
+                        f"(limit {limit:.1f}%): {old:g} -> {new:g}"
+                        f"{transition}")
+        zero = GroupStats()
+        bb, aa = b or zero, a or zero
+        rows.append({
+            "name": name,
+            "status": ("removed" if a is None else
+                       "added" if b is None else "present"),
+            "keys_before": keys_before,
+            "keys_after": keys_after,
+            "before": b.to_dict() if b is not None else None,
+            "after": a.to_dict() if a is not None else None,
+            "delta": {
+                "calls": aa.calls - bb.calls,
+                "errors": aa.errors - bb.errors,
+                "total_tokens": aa.total_tokens - bb.total_tokens,
+                "cost_usd": aa.cost_usd - bb.cost_usd,
+                "latency_ms": aa.latency_ms - bb.latency_ms,
+            },
+            "regressions": problems,
+        })
+    rows.sort(key=lambda r: (not r["regressions"],
+                             -abs(r["delta"]["cost_usd"]),
+                             -abs(r["delta"]["latency_ms"]),
+                             r["name"]))
+    return rows
+
+
 def _case_pass_rates(run_set: Baseline | None) -> dict[str, dict[str, Any]]:
     """Per-case presence/pass counts across every run of one side."""
     rates: dict[str, dict[str, Any]] = {}
@@ -852,6 +962,7 @@ class Diff:
     candidate: Baseline | None = None
     significance: dict[str, dict[str, Any]] = field(default_factory=dict)
     case_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    prompt_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         b, a = self.before, self.after
@@ -880,6 +991,10 @@ class Diff:
             "prompts_removed": sorted(set(b.prompt_stats) - set(a.prompt_stats)),
             "prompt_breakdown": _breakdown(b.prompt_stats, a.prompt_stats,
                                            b.cost_usd, a.cost_usd),
+            "prompt_gate_breakdown": self.prompt_gate_breakdown,
+            "prompts_regressed": [r["name"]
+                                  for r in self.prompt_gate_breakdown
+                                  if r["regressions"]],
             "case_breakdown": self.case_breakdown,
             "cases_regressed": [r["name"] for r in self.case_breakdown
                                 if r["regressions"]],
@@ -908,6 +1023,7 @@ def diff_summaries(
     baseline: Baseline | None = None,
     candidate: Baseline | None = None,
     per_case: bool = True,
+    per_prompt: bool = True,
     score_drop_tolerance: float = 0.0,
     significance_alpha: float | None = None,
 ) -> Diff:
@@ -954,6 +1070,16 @@ def diff_summaries(
     (unless that drop is already reported), and with
     ``significance_alpha`` set a median drop whose p-value exceeds
     alpha is downgraded to a warning instead.
+
+    When either run carries prompt tags and ``per_prompt`` is on,
+    each prompt *name* is likewise gated across versions
+    (``support@v2`` -> ``support@v3``) on the same percentage
+    limits and new errors, comparing the representative runs, so
+    one template's spend blowup fails even when the total is
+    green. Prompt names present on only one side never regress,
+    and version-only tags cannot be matched across a bump (tag
+    ``prompt_name`` to gate). Per-prompt regressions are never
+    downgraded by ``significance_alpha``.
     """
     if significance_alpha is not None and not 0.0 < significance_alpha < 1.0:
         raise ValueError("significance_alpha must be between 0 and 1 (exclusive)")
@@ -1150,4 +1276,15 @@ def diff_summaries(
                         diff.warnings.append(message + " — flaky, not gated")
                     else:
                         diff.warnings.append(message)
+    if per_prompt and (before.prompt_stats or after.prompt_stats):
+        diff.prompt_gate_breakdown = _prompt_gate_breakdown(
+            before.prompt_stats, after.prompt_stats,
+            max_cost_increase_pct=max_cost_increase_pct,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
+            allow_new_errors=allow_new_errors,
+        )
+        for row in diff.prompt_gate_breakdown:
+            for problem in row["regressions"]:
+                diff.regressions.append(f"prompt {row['name']}: {problem}")
     return diff

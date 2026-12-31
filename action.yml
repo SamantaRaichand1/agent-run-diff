@@ -103,6 +103,7 @@ runs:
         PER_CASE: ${{ inputs.per-case }}
         PER_PROMPT: ${{ inputs.per-prompt }}
         PER_TOOL: ${{ inputs.per-tool }}
+        PER_MODEL: ${{ inputs.per-model }}
         SCORE_DROP_TOLERANCE: ${{ inputs.score-drop-tolerance }}
         SIGNIFICANCE_ALPHA: ${{ inputs.significance-alpha }}
         ACTION_PATH: ${{ github.action_path }}
@@ -125,6 +126,9 @@ runs:
         fi
         if [ "$PER_TOOL" = "false" ]; then
           args+=(--no-per-tool)
+        fi
+        if [ "$PER_MODEL" = "false" ]; then
+          args+=(--no-per-model)
         fi
         args+=(--score-drop-tolerance "$SCORE_DROP_TOLERANCE")
         if [ -n "$SIGNIFICANCE_ALPHA" ]; then

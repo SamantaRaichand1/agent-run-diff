@@ -907,9 +907,10 @@ def _prompt_gate_breakdown(
     return rows
 
 
-def _tool_gate_breakdown(
+def _group_gate_breakdown(
     before: dict[str, GroupStats],
     after: dict[str, GroupStats],
+    stats_attr: str,
     *,
     max_cost_increase_pct: float | None,
     max_latency_increase_pct: float | None,
@@ -917,30 +918,43 @@ def _tool_gate_breakdown(
     allow_new_errors: bool,
     baseline: "Baseline | None" = None,
     candidate: "Baseline | None" = None,
+    significance_alpha: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Per-tool before/after rows with that tool's regressions.
+    """Per-group (tool/model) before/after rows with regressions.
 
-    A tool present on both sides is gated on the same percentage
-    limits and new errors as the whole run, so one tool's blowup
-    (a search tool suddenly called 10x, a summariser on a pricier
-    model) fails even when another tool got cheaper and the total
-    is green. Tools present on only one side (added/removed) are
-    reported but never regress — adopting or dropping a tool is a
-    deliberate change, and its cost already counts in the totals.
+    A group present on both sides is gated on the same percentage
+    limits and new errors as the whole run, so one group's blowup
+    (a search tool suddenly called 10x, a model quietly serving
+    10x the traffic) fails even when another group got cheaper
+    and the total is green. Groups present on only one side
+    (added/removed) are reported but never regress — adopting or
+    dropping a tool/model is a deliberate change, and its cost
+    already counts in the totals. ``stats_attr`` names the
+    Summary dict the groups came from (``tool_stats`` /
+    ``model_stats``) so multi-run distributions read the same
+    grouping.
 
-    With a multi-run baseline the reference is that tool's median
-    across baseline runs and a value at or below its p95 never
-    regresses (errors likewise only above the p95 error count),
-    exactly as for the totals; with a multi-run candidate the
-    gated value is that tool's candidate median. A tool absent
-    from a run counts as zero for that run. Rows still show the
-    representative runs' stats. Sorted regressed-first, then by
-    absolute cost change.
+    With a multi-run baseline the reference is that group's
+    median across baseline runs and a value at or below its p95
+    never regresses (errors likewise only above the p95 error
+    count), exactly as for the totals; with a multi-run candidate
+    the gated value is that group's candidate median. A group
+    absent from a run counts as zero for that run. Rows still
+    show the representative runs' stats. Sorted regressed-first,
+    then by absolute cost change.
+
+    With ``significance_alpha`` set, a metric regression whose
+    p-value against the baseline runs (Mann-Whitney when the
+    candidate is multi-run, else empirical rank) exceeds alpha
+    is downgraded to the row's ``warnings`` instead, exactly as
+    for the totals — otherwise tagging a model would silently
+    bypass the significance gate. New errors are never
+    downgraded.
     """
     def values(run_set, name, metric):
         if run_set is None or run_set.runs <= 1:
             return None
-        return [float(getattr(summary.tool_stats.get(name, GroupStats()),
+        return [float(getattr(getattr(summary, stats_attr).get(name, GroupStats()),
                               metric))
                 for summary in run_set.summaries]
 
@@ -949,6 +963,7 @@ def _tool_gate_breakdown(
         b = before.get(name)
         a = after.get(name)
         problems: list[str] = []
+        row_warnings: list[str] = []
         if b is not None and a is not None:
             def reference(metric, fallback):
                 vals = values(baseline, name, metric)
@@ -989,9 +1004,33 @@ def _tool_gate_breakdown(
                     shown = "inf" if pct == float("inf") else f"{pct:.1f}"
                     suffix = (f" (baseline median, p95 {p95:g})"
                               if p95 is not None else "")
-                    problems.append(
+                    message = (
                         f"{label} increased {shown}% "
                         f"(limit {limit:.1f}%): {old:g} -> {new:g}{suffix}")
+                    p_value = None
+                    p_kind = "empirical"
+                    if significance_alpha is not None:
+                        base_vals = values(baseline, name, metric)
+                        cand_vals = values(candidate, name, metric)
+                        if base_vals is not None and cand_vals is not None:
+                            p_value = mann_whitney_p(base_vals, cand_vals)
+                            p_kind = "Mann-Whitney"
+                        elif base_vals is not None:
+                            p_value = ((1 + sum(1 for v in base_vals
+                                                if v >= new))
+                                       / (len(base_vals) + 1))
+                    if (p_value is not None
+                            and p_value > significance_alpha):
+                        row_warnings.append(
+                            f"{message} — not significant at alpha "
+                            f"{significance_alpha:g} ({p_kind} "
+                            f"p={p_value:.3f})")
+                    else:
+                        if p_value is not None:
+                            message += (f" ({p_kind} p={p_value:.3f} "
+                                        f"<= alpha "
+                                        f"{significance_alpha:g})")
+                        problems.append(message)
         zero = GroupStats()
         bb, aa = b or zero, a or zero
         rows.append({
@@ -1008,6 +1047,7 @@ def _tool_gate_breakdown(
                 "latency_ms": aa.latency_ms - bb.latency_ms,
             },
             "regressions": problems,
+            "warnings": row_warnings,
         })
     rows.sort(key=lambda r: (not r["regressions"],
                              -abs(r["delta"]["cost_usd"]),
@@ -1072,6 +1112,7 @@ class Diff:
     case_breakdown: list[dict[str, Any]] = field(default_factory=list)
     prompt_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
     tool_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    model_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         b, a = self.before, self.after
@@ -1108,6 +1149,10 @@ class Diff:
             "tools_regressed": [r["name"]
                                 for r in self.tool_gate_breakdown
                                 if r["regressions"]],
+            "model_gate_breakdown": self.model_gate_breakdown,
+            "models_regressed": [r["name"]
+                                 for r in self.model_gate_breakdown
+                                 if r["regressions"]],
             "case_breakdown": self.case_breakdown,
             "cases_regressed": [r["name"] for r in self.case_breakdown
                                 if r["regressions"]],
@@ -1138,6 +1183,7 @@ def diff_summaries(
     per_case: bool = True,
     per_prompt: bool = True,
     per_tool: bool = True,
+    per_model: bool = True,
     score_drop_tolerance: float = 0.0,
     significance_alpha: float | None = None,
 ) -> Diff:
@@ -1199,10 +1245,21 @@ def diff_summaries(
     sides is likewise gated on the same limits and new errors
     (distribution-aware like the totals when either side is a
     directory of runs); added/removed tools never
-    regress. Per-tool regressions are never downgraded by
-    ``significance_alpha`` either. Pass ``per_tool=False`` (CLI
+    regress. Per-tool metric regressions follow
+    ``significance_alpha`` like the totals (downgraded to
+    warnings when not significant; new errors never are). Pass
+    ``per_tool=False`` (CLI
     ``--no-per-tool``) when a deliberate per-tool shift should only
     be judged on the totals.
+
+    ``per_model`` (also default on) does the same per model
+    present on both sides, so traffic quietly shifting onto a
+    pricier/slower model — or one model gaining errors — fails
+    even when another model got cheaper and the total is green;
+    added/removed models never regress (a deliberate model swap
+    is judged on the totals). Per-model metric regressions also
+    follow ``significance_alpha``. Pass ``per_model=False`` (CLI
+    ``--no-per-model``) to opt out.
     """
     if significance_alpha is not None and not 0.0 < significance_alpha < 1.0:
         raise ValueError("significance_alpha must be between 0 and 1 (exclusive)")
@@ -1411,16 +1468,35 @@ def diff_summaries(
             for problem in row["regressions"]:
                 diff.regressions.append(f"prompt {row['name']}: {problem}")
     if per_tool and (before.tool_stats or after.tool_stats):
-        diff.tool_gate_breakdown = _tool_gate_breakdown(
-            before.tool_stats, after.tool_stats,
+        diff.tool_gate_breakdown = _group_gate_breakdown(
+            before.tool_stats, after.tool_stats, "tool_stats",
             max_cost_increase_pct=max_cost_increase_pct,
             max_latency_increase_pct=max_latency_increase_pct,
             max_token_increase_pct=max_token_increase_pct,
             allow_new_errors=allow_new_errors,
             baseline=baseline,
             candidate=candidate,
+            significance_alpha=significance_alpha,
         )
         for row in diff.tool_gate_breakdown:
             for problem in row["regressions"]:
                 diff.regressions.append(f"tool {row['name']}: {problem}")
+            for warning in row["warnings"]:
+                diff.warnings.append(f"tool {row['name']}: {warning}")
+    if per_model and (before.model_stats or after.model_stats):
+        diff.model_gate_breakdown = _group_gate_breakdown(
+            before.model_stats, after.model_stats, "model_stats",
+            max_cost_increase_pct=max_cost_increase_pct,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
+            allow_new_errors=allow_new_errors,
+            baseline=baseline,
+            candidate=candidate,
+            significance_alpha=significance_alpha,
+        )
+        for row in diff.model_gate_breakdown:
+            for problem in row["regressions"]:
+                diff.regressions.append(f"model {row['name']}: {problem}")
+            for warning in row["warnings"]:
+                diff.warnings.append(f"model {row['name']}: {warning}")
     return diff

@@ -54,8 +54,10 @@ class BaselineTests(unittest.TestCase):
         # Above p95 and over the limit: regresses, citing the median.
         diff = diff_summaries(base.representative, run(1.50),
                               max_cost_increase_pct=20, baseline=base)
-        self.assertEqual(len(diff.regressions), 1)
+        # Total and the single model both regress (per-model gate).
+        self.assertEqual(len(diff.regressions), 2)
         self.assertIn("baseline median", diff.regressions[0])
+        self.assertTrue(diff.regressions[1].startswith("model m:"))
 
     def test_errors_gate_against_p95(self):
         with tempfile.TemporaryDirectory() as d:

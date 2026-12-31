@@ -161,7 +161,13 @@ drops (`--score-drop-tolerance` allows small drops), it gains
 errors, it disappears from the candidate run, or it crosses the
 same cost/latency/token limits as the whole run — even if the
 totals are within limits. New cases are reported but never fail
-the gate. `--no-per-case` turns this off. Try it:
+the gate. `--no-per-case` turns this off. When either side is a
+directory of runs, each case also gets a score distribution
+(median/mean/min/max over its scored runs) with a Mann-Whitney
+p-value for a score drop, and a **median** score drop beyond the
+tolerance regresses even if the representative runs' scores held
+up (`--significance-alpha` downgrades an insignificant median
+drop to a warning). Try it:
 
 ```bash
 agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
@@ -170,7 +176,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-case score distributions across runs (median score, score p-values)
 - Cost attribution by prompt/template version
 
 MIT licensed. Built with AI assistance.

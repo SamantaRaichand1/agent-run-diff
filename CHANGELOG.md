@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.0
+- Per-case score distributions across runs: when either side is a
+  directory, each case row in JSON gains `before_scores` /
+  `after_scores` (median/mean/min/max over its scored runs),
+  `median_score_delta`, and `score_mann_whitney_p` (one-sided
+  Mann-Whitney U p-value for a score drop). A median score drop
+  beyond `--score-drop-tolerance` regresses the gate even when the
+  representative runs' scores did not drop; with
+  `--significance-alpha` set, a median drop whose p-value exceeds
+  alpha is a warning instead. Text/Markdown per-case outcomes show
+  `score median X (n=…)` for multi-run sides. Exit codes unchanged.
+
 ## 0.11.0
 - `--format sarif`: SARIF 2.1.0 for code-scanning UIs (e.g. GitHub's
   `upload-sarif`). Regressions become `error` results and warnings

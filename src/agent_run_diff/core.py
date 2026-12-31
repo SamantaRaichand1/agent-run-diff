@@ -745,6 +745,31 @@ def _case_pass_rates(run_set: Baseline | None) -> dict[str, dict[str, Any]]:
     return rates
 
 
+def _case_scores(run_set: Baseline | None) -> dict[str, list[float]]:
+    """Per-case scores across every run of one side, in run order."""
+    scores: dict[str, list[float]] = {}
+    if run_set is None:
+        return scores
+    for summary in run_set.summaries:
+        for name, case in summary.case_stats.items():
+            if case.score is not None:
+                scores.setdefault(name, []).append(case.score)
+    return scores
+
+
+def _score_distribution(scores: list[float]) -> dict[str, Any] | None:
+    """Median-centred summary of one case's scores; ``None`` if unscored."""
+    if not scores:
+        return None
+    return {
+        "runs": len(scores),
+        "median": float(statistics.median(scores)),
+        "mean": float(statistics.fmean(scores)),
+        "min": min(scores),
+        "max": max(scores),
+    }
+
+
 @dataclass
 class Diff:
     before: Summary
@@ -843,7 +868,14 @@ def diff_summaries(
     runs: a case that always passed in the baseline but now fails in
     at least half the candidate runs regresses, a minority of
     failures is a flakiness warning, and a case missing from at
-    least half the candidate runs regresses likewise.
+    least half the candidate runs regresses likewise. Each case also
+    gets a score distribution per side (median/mean/min/max over its
+    scored runs) with a one-sided Mann-Whitney p-value for a score
+    drop; a median score drop beyond ``score_drop_tolerance``
+    regresses even when the representative runs' scores did not drop
+    (unless that drop is already reported), and with
+    ``significance_alpha`` set a median drop whose p-value exceeds
+    alpha is downgraded to a warning instead.
     """
     if significance_alpha is not None and not 0.0 < significance_alpha < 1.0:
         raise ValueError("significance_alpha must be between 0 and 1 (exclusive)")
@@ -965,12 +997,51 @@ def diff_summaries(
         if multi or cand_multi:
             before_rates = _case_pass_rates(baseline)
             after_rates = _case_pass_rates(candidate)
+            before_scores = _case_scores(baseline)
+            after_scores = _case_scores(candidate)
             for row in diff.case_breakdown:
                 name = row["name"]
                 b_rate = before_rates.get(name)
                 a_rate = after_rates.get(name)
                 row["before_pass_rate"] = b_rate
                 row["after_pass_rate"] = a_rate
+                b_scores = before_scores.get(name, [])
+                a_scores = after_scores.get(name, [])
+                row["before_scores"] = _score_distribution(b_scores)
+                row["after_scores"] = _score_distribution(a_scores)
+                # One-sided p for a score *drop*: baseline scores
+                # stochastically above candidate scores.
+                row["score_mann_whitney_p"] = mann_whitney_p(
+                    a_scores, b_scores)
+                if row["before_scores"] and row["after_scores"]:
+                    median_drop = (row["before_scores"]["median"]
+                                   - row["after_scores"]["median"])
+                    row["median_score_delta"] = -median_drop
+                    already_scored = any(
+                        r.startswith("score dropped")
+                        for r in row["regressions"])
+                    if median_drop > score_drop_tolerance \
+                            and not already_scored:
+                        p_value = row["score_mann_whitney_p"]
+                        message = (
+                            f"case {name}: median score dropped "
+                            f"{row['before_scores']['median']:g} -> "
+                            f"{row['after_scores']['median']:g} "
+                            f"({len(b_scores)} baseline vs "
+                            f"{len(a_scores)} candidate scored runs"
+                            + (f", Mann-Whitney p={p_value:.3f}"
+                               if p_value is not None else "")
+                            + ")")
+                        if significance_alpha is not None \
+                                and p_value is not None \
+                                and p_value > significance_alpha:
+                            diff.warnings.append(
+                                f"{message} — not significant at alpha "
+                                f"{significance_alpha:g}, not gated")
+                        else:
+                            diff.regressions.append(message)
+                            row["regressions"].append(
+                                message.split(": ", 1)[1])
                 if not cand_multi or a_rate is None:
                     continue
                 already = any("passed -> failed" in r

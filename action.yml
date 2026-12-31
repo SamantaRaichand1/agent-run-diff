@@ -46,6 +46,11 @@ inputs:
       prompt_version tags) as well as on run totals.
     required: false
     default: "true"
+  per-tool:
+    description: >-
+      Gate per tool present on both sides as well as on run totals.
+    required: false
+    default: "true"
   score-drop-tolerance:
     description: Allowed per-case score drop before it regresses.
     required: false
@@ -97,6 +102,7 @@ runs:
         ALLOW_NEW_ERRORS: ${{ inputs.allow-new-errors }}
         PER_CASE: ${{ inputs.per-case }}
         PER_PROMPT: ${{ inputs.per-prompt }}
+        PER_TOOL: ${{ inputs.per-tool }}
         SCORE_DROP_TOLERANCE: ${{ inputs.score-drop-tolerance }}
         SIGNIFICANCE_ALPHA: ${{ inputs.significance-alpha }}
         ACTION_PATH: ${{ github.action_path }}
@@ -116,6 +122,9 @@ runs:
         fi
         if [ "$PER_PROMPT" = "false" ]; then
           args+=(--no-per-prompt)
+        fi
+        if [ "$PER_TOOL" = "false" ]; then
+          args+=(--no-per-tool)
         fi
         args+=(--score-drop-tolerance "$SCORE_DROP_TOLERANCE")
         if [ -n "$SIGNIFICANCE_ALPHA" ]; then

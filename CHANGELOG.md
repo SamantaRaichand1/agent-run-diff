@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.15.0
+- Per-tool gating: each tool present on both sides is gated on the
+  same cost/latency/token percentage limits and new-errors rule as
+  the whole run, so one tool's blowup fails the gate (exit 2) even
+  when another tool got cheaper and the total is green.
+  Added/removed tools are reported, never gated. Distribution-
+  aware like the totals: with a baseline directory the reference
+  is that tool's median across baseline runs and values at or
+  below its p95 never regress (errors only above the p95 error
+  count); with a candidate directory the gated value is that
+  tool's candidate median. JSON gains `tool_gate_breakdown`
+  (regressed first) and `tools_regressed`. Behaviour change:
+  pass `--no-per-tool` (Action input `per-tool: "false"`) to keep
+  the old totals-only behaviour.
+
 ## 0.14.0
 - Per-prompt gating: each prompt *name* is gated across versions
   (`support@v2` -> `support@v3`) on the same cost/latency/token

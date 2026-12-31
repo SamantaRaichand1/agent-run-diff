@@ -155,7 +155,15 @@ template's blowup fails CI even when another prompt got cheaper;
 prompt names present on only one side are reported, never gated,
 and version-only tags cannot be matched across a bump (tag
 `prompt_name` to gate). `--no-per-prompt` turns this off; JSON
-gains `prompt_gate_breakdown` and `prompts_regressed`.
+gains `prompt_gate_breakdown` and `prompts_regressed`. Each tool
+present on both sides is gated the same way, so one tool's blowup
+(a search tool suddenly called 10×) fails even when another tool
+got cheaper and the total is green; added/removed tools are
+reported, never gated. With a baseline/candidate directory the
+per-tool reference is that tool's median and values within its
+observed p95 never regress, exactly as for the totals.
+`--no-per-tool` turns this off; JSON gains `tool_gate_breakdown`
+and `tools_regressed`.
 
 ## Eval suites: per-case diff
 

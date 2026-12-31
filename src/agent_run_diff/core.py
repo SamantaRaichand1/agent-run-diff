@@ -907,6 +907,114 @@ def _prompt_gate_breakdown(
     return rows
 
 
+def _tool_gate_breakdown(
+    before: dict[str, GroupStats],
+    after: dict[str, GroupStats],
+    *,
+    max_cost_increase_pct: float | None,
+    max_latency_increase_pct: float | None,
+    max_token_increase_pct: float | None,
+    allow_new_errors: bool,
+    baseline: "Baseline | None" = None,
+    candidate: "Baseline | None" = None,
+) -> list[dict[str, Any]]:
+    """Per-tool before/after rows with that tool's regressions.
+
+    A tool present on both sides is gated on the same percentage
+    limits and new errors as the whole run, so one tool's blowup
+    (a search tool suddenly called 10x, a summariser on a pricier
+    model) fails even when another tool got cheaper and the total
+    is green. Tools present on only one side (added/removed) are
+    reported but never regress — adopting or dropping a tool is a
+    deliberate change, and its cost already counts in the totals.
+
+    With a multi-run baseline the reference is that tool's median
+    across baseline runs and a value at or below its p95 never
+    regresses (errors likewise only above the p95 error count),
+    exactly as for the totals; with a multi-run candidate the
+    gated value is that tool's candidate median. A tool absent
+    from a run counts as zero for that run. Rows still show the
+    representative runs' stats. Sorted regressed-first, then by
+    absolute cost change.
+    """
+    def values(run_set, name, metric):
+        if run_set is None or run_set.runs <= 1:
+            return None
+        return [float(getattr(summary.tool_stats.get(name, GroupStats()),
+                              metric))
+                for summary in run_set.summaries]
+
+    rows: list[dict[str, Any]] = []
+    for name in sorted(set(before) | set(after)):
+        b = before.get(name)
+        a = after.get(name)
+        problems: list[str] = []
+        if b is not None and a is not None:
+            def reference(metric, fallback):
+                vals = values(baseline, name, metric)
+                if vals is None:
+                    return fallback, None
+                return float(statistics.median(vals)), float(
+                    _percentile(vals, 95))
+
+            def gated(metric, fallback):
+                vals = values(candidate, name, metric)
+                if vals is None:
+                    return fallback
+                return float(statistics.median(vals))
+
+            error_ref, error_p95 = reference("errors", float(b.errors))
+            error_limit = error_p95 if error_p95 is not None else error_ref
+            new_errors = gated("errors", float(a.errors))
+            if not allow_new_errors and new_errors > error_limit:
+                problems.append(
+                    f"errors increased: {error_limit:g} -> {new_errors:g}"
+                    + (" (baseline p95)" if error_p95 is not None else ""))
+            for label, metric, old_fb, new_fb, limit in (
+                ("cost", "cost_usd", b.cost_usd, a.cost_usd,
+                 max_cost_increase_pct),
+                ("latency", "latency_ms", b.latency_ms, a.latency_ms,
+                 max_latency_increase_pct),
+                ("tokens", "total_tokens", float(b.total_tokens),
+                 float(a.total_tokens), max_token_increase_pct),
+            ):
+                if limit is None:
+                    continue
+                old, p95 = reference(metric, old_fb)
+                new = gated(metric, new_fb)
+                if p95 is not None and new <= p95:
+                    continue
+                pct = _pct(old, new)
+                if pct is not None and pct > limit:
+                    shown = "inf" if pct == float("inf") else f"{pct:.1f}"
+                    suffix = (f" (baseline median, p95 {p95:g})"
+                              if p95 is not None else "")
+                    problems.append(
+                        f"{label} increased {shown}% "
+                        f"(limit {limit:.1f}%): {old:g} -> {new:g}{suffix}")
+        zero = GroupStats()
+        bb, aa = b or zero, a or zero
+        rows.append({
+            "name": name,
+            "status": ("removed" if a is None else
+                       "added" if b is None else "present"),
+            "before": b.to_dict() if b is not None else None,
+            "after": a.to_dict() if a is not None else None,
+            "delta": {
+                "calls": aa.calls - bb.calls,
+                "errors": aa.errors - bb.errors,
+                "total_tokens": aa.total_tokens - bb.total_tokens,
+                "cost_usd": aa.cost_usd - bb.cost_usd,
+                "latency_ms": aa.latency_ms - bb.latency_ms,
+            },
+            "regressions": problems,
+        })
+    rows.sort(key=lambda r: (not r["regressions"],
+                             -abs(r["delta"]["cost_usd"]),
+                             -abs(r["delta"]["latency_ms"]),
+                             r["name"]))
+    return rows
+
 def _case_pass_rates(run_set: Baseline | None) -> dict[str, dict[str, Any]]:
     """Per-case presence/pass counts across every run of one side."""
     rates: dict[str, dict[str, Any]] = {}
@@ -963,6 +1071,7 @@ class Diff:
     significance: dict[str, dict[str, Any]] = field(default_factory=dict)
     case_breakdown: list[dict[str, Any]] = field(default_factory=list)
     prompt_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
+    tool_gate_breakdown: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         b, a = self.before, self.after
@@ -995,6 +1104,10 @@ class Diff:
             "prompts_regressed": [r["name"]
                                   for r in self.prompt_gate_breakdown
                                   if r["regressions"]],
+            "tool_gate_breakdown": self.tool_gate_breakdown,
+            "tools_regressed": [r["name"]
+                                for r in self.tool_gate_breakdown
+                                if r["regressions"]],
             "case_breakdown": self.case_breakdown,
             "cases_regressed": [r["name"] for r in self.case_breakdown
                                 if r["regressions"]],
@@ -1024,6 +1137,7 @@ def diff_summaries(
     candidate: Baseline | None = None,
     per_case: bool = True,
     per_prompt: bool = True,
+    per_tool: bool = True,
     score_drop_tolerance: float = 0.0,
     significance_alpha: float | None = None,
 ) -> Diff:
@@ -1080,6 +1194,15 @@ def diff_summaries(
     and version-only tags cannot be matched across a bump (tag
     ``prompt_name`` to gate). Per-prompt regressions are never
     downgraded by ``significance_alpha``.
+
+    With ``per_tool`` on (the default), each tool present on both
+    sides is likewise gated on the same limits and new errors
+    (distribution-aware like the totals when either side is a
+    directory of runs); added/removed tools never
+    regress. Per-tool regressions are never downgraded by
+    ``significance_alpha`` either. Pass ``per_tool=False`` (CLI
+    ``--no-per-tool``) when a deliberate per-tool shift should only
+    be judged on the totals.
     """
     if significance_alpha is not None and not 0.0 < significance_alpha < 1.0:
         raise ValueError("significance_alpha must be between 0 and 1 (exclusive)")
@@ -1287,4 +1410,17 @@ def diff_summaries(
         for row in diff.prompt_gate_breakdown:
             for problem in row["regressions"]:
                 diff.regressions.append(f"prompt {row['name']}: {problem}")
+    if per_tool and (before.tool_stats or after.tool_stats):
+        diff.tool_gate_breakdown = _tool_gate_breakdown(
+            before.tool_stats, after.tool_stats,
+            max_cost_increase_pct=max_cost_increase_pct,
+            max_latency_increase_pct=max_latency_increase_pct,
+            max_token_increase_pct=max_token_increase_pct,
+            allow_new_errors=allow_new_errors,
+            baseline=baseline,
+            candidate=candidate,
+        )
+        for row in diff.tool_gate_breakdown:
+            for problem in row["regressions"]:
+                diff.regressions.append(f"tool {row['name']}: {problem}")
     return diff

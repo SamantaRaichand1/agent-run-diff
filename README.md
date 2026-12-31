@@ -140,7 +140,15 @@ PYTHONPATH=src python -m unittest discover -s tests -v
 
 The text, JSON and Markdown reports include per-tool and per-model breakdowns
 (calls, cost, latency, errors; biggest cost change first), so a
-regression points at the tool or model that caused it.
+regression points at the tool or model that caused it. Tag events
+with `prompt_version` (aliases `template_version`,
+`prompt_template_version`) and optionally `prompt_name` (aliases
+`template_name`, `prompt_template`; OTel spans may use
+`prompt.name` / `prompt.version` attributes) for a per-prompt
+breakdown (`name@version`) with prompts added/removed — a template
+change that quietly doubled spend shows up even when the total
+gate stays green. Every breakdown row also carries its share of
+the run's total cost before and after.
 
 ## Eval suites: per-case diff
 
@@ -176,6 +184,7 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Cost attribution by prompt/template version
+- Per-prompt-version gating limits (fail when one template's cost
+  share jumps, even if the total is green)
 
 MIT licensed. Built with AI assistance.

@@ -14,6 +14,15 @@ Aliases accepted: ``tool``/``tool_name`` for ``name``,
 Unknown fields are ignored, so traces from different frameworks can
 be compared without a conversion step.
 
+Prompt attribution: tag events with ``prompt_version`` (aliases
+``template_version``, ``prompt_template_version``) and optionally
+``prompt_name`` (aliases ``template_name``, ``prompt_template``);
+the diff then breaks cost/tokens/latency/errors down per prompt
+version (``name@version`` when both are present), so a template
+change that quietly doubled spend is visible even when the total
+gate stays green. Every breakdown row (tool/model/prompt) also
+carries its share of the run's total cost before and after.
+
 Eval suites: tag every event of a case with ``case_id`` (aliases
 ``case``, ``test_case``, ``example_id``, ``eval_case``) and, on any
 event of the case, its outcome — ``passed``/``success`` boolean,
@@ -158,6 +167,17 @@ def normalise_event(event: Any) -> Any:
         if attrs.get(key) is not None:
             out["case_id"] = str(attrs[key])
             break
+    for dest, keys in (
+        ("prompt_name", ("gen_ai.prompt.name", "prompt.name",
+                         "prompt.template.name", "llm.prompt_template.name")),
+        ("prompt_version", ("gen_ai.prompt.version", "prompt.version",
+                            "prompt.template.version",
+                            "llm.prompt_template.version")),
+    ):
+        for key in keys:
+            if attrs.get(key) is not None:
+                out[dest] = attrs[key]
+                break
     for dest, keys in (("passed", ("gen_ai.eval.passed", "eval.passed")),
                        ("score", ("gen_ai.eval.score", "eval.score"))):
         for key in keys:
@@ -261,6 +281,35 @@ class CaseStats(GroupStats):
         return data
 
 
+_PROMPT_NAME_KEYS = ("prompt_name", "template_name", "prompt_template")
+_PROMPT_VERSION_KEYS = ("prompt_version", "template_version",
+                        "prompt_template_version")
+
+
+def _prompt_key(event: dict[str, Any]) -> str | None:
+    """Attribution key for an event's prompt/template version.
+
+    ``name@version`` when both are tagged, the bare version or name
+    when only one is, else ``None`` (event is unattributed). Numeric
+    versions are accepted; blank strings are not.
+    """
+    def pick(keys: tuple[str, ...]) -> str | None:
+        for key in keys:
+            value = event.get(key)
+            if isinstance(value, (str, int, float)) \
+                    and not isinstance(value, bool):
+                text = str(value).strip()
+                if text:
+                    return text
+        return None
+
+    name = pick(_PROMPT_NAME_KEYS)
+    version = pick(_PROMPT_VERSION_KEYS)
+    if name and version:
+        return name if name.endswith(f"@{version}") else f"{name}@{version}"
+    return name or version
+
+
 _CASE_KEYS = ("case_id", "case", "test_case", "example_id", "eval_case")
 
 
@@ -309,6 +358,7 @@ class Summary:
     by_model: Counter = field(default_factory=Counter)
     tool_stats: dict[str, GroupStats] = field(default_factory=dict)
     model_stats: dict[str, GroupStats] = field(default_factory=dict)
+    prompt_stats: dict[str, GroupStats] = field(default_factory=dict)
     case_stats: dict[str, CaseStats] = field(default_factory=dict)
     tool_sequence: list[str] = field(default_factory=list)
     error_names: Counter = field(default_factory=Counter)
@@ -333,6 +383,8 @@ class Summary:
                            for k in sorted(self.tool_stats)},
             "model_stats": {k: self.model_stats[k].to_dict()
                             for k in sorted(self.model_stats)},
+            "prompt_stats": {k: self.prompt_stats[k].to_dict()
+                             for k in sorted(self.prompt_stats)},
             "case_stats": {k: self.case_stats[k].to_dict()
                            for k in sorted(self.case_stats)},
             "tool_sequence": list(self.tool_sequence),
@@ -373,6 +425,13 @@ def summarise(events: Iterable[dict[str, Any]]) -> Summary:
             model = str(event["model"])
             summary.by_model[model] += 1
             summary.model_stats.setdefault(model, GroupStats()).add(
+                error=error, input_tokens=input_tokens,
+                output_tokens=output_tokens, cost_usd=cost_usd,
+                latency_ms=latency_ms,
+            )
+        prompt_key = _prompt_key(event)
+        if prompt_key is not None:
+            summary.prompt_stats.setdefault(prompt_key, GroupStats()).add(
                 error=error, input_tokens=input_tokens,
                 output_tokens=output_tokens, cost_usd=cost_usd,
                 latency_ms=latency_ms,
@@ -626,8 +685,15 @@ def _pct(before: float, after: float) -> float | None:
 
 
 def _breakdown(before: dict[str, GroupStats],
-               after: dict[str, GroupStats]) -> list[dict[str, Any]]:
-    """Per-group before/after/delta rows, biggest cost change first."""
+               after: dict[str, GroupStats],
+               before_total_cost: float = 0.0,
+               after_total_cost: float = 0.0) -> list[dict[str, Any]]:
+    """Per-group before/after/delta rows, biggest cost change first.
+
+    ``cost_share_before_pct`` / ``cost_share_after_pct`` attribute the
+    run's total cost to each group (``None`` when that side's total
+    cost is zero, so shares are undefined rather than 0%).
+    """
     rows: list[dict[str, Any]] = []
     for name in sorted(set(before) | set(after)):
         b = before.get(name, GroupStats())
@@ -636,6 +702,12 @@ def _breakdown(before: dict[str, GroupStats],
             "name": name,
             "before": b.to_dict() if name in before else None,
             "after": a.to_dict() if name in after else None,
+            "cost_share_before_pct": (
+                b.cost_usd / before_total_cost * 100.0
+                if before_total_cost else None),
+            "cost_share_after_pct": (
+                a.cost_usd / after_total_cost * 100.0
+                if after_total_cost else None),
             "delta": {
                 "calls": a.calls - b.calls,
                 "errors": a.errors - b.errors,
@@ -800,8 +872,14 @@ class Diff:
             },
             "tools_added": sorted(set(a.by_tool) - set(b.by_tool)),
             "tools_removed": sorted(set(b.by_tool) - set(a.by_tool)),
-            "tool_breakdown": _breakdown(b.tool_stats, a.tool_stats),
-            "model_breakdown": _breakdown(b.model_stats, a.model_stats),
+            "tool_breakdown": _breakdown(b.tool_stats, a.tool_stats,
+                                         b.cost_usd, a.cost_usd),
+            "model_breakdown": _breakdown(b.model_stats, a.model_stats,
+                                          b.cost_usd, a.cost_usd),
+            "prompts_added": sorted(set(a.prompt_stats) - set(b.prompt_stats)),
+            "prompts_removed": sorted(set(b.prompt_stats) - set(a.prompt_stats)),
+            "prompt_breakdown": _breakdown(b.prompt_stats, a.prompt_stats,
+                                           b.cost_usd, a.cost_usd),
             "case_breakdown": self.case_breakdown,
             "cases_regressed": [r["name"] for r in self.case_breakdown
                                 if r["regressions"]],

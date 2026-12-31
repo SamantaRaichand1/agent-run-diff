@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.16.0
+- Per-model gating: each model present on both sides is gated on
+  the same cost/latency/token percentage limits and new-errors
+  rule as the whole run, so traffic quietly shifting onto a
+  pricier/slower model (or one model gaining errors) fails the
+  gate (exit 2) even when another model got cheaper and the
+  total is green. Added/removed models are reported, never
+  gated — a deliberate model swap is judged on the totals.
+  Distribution-aware like the totals and per-tool gating: with
+  a baseline directory the reference is that model's median
+  across baseline runs and values at or below its p95 never
+  regress (errors only above the p95 error count); with a
+  candidate directory the gated value is that model's candidate
+  median. JSON gains `model_gate_breakdown` (regressed first)
+  and `models_regressed`. Behaviour change: pass
+  `--no-per-model` (Action input `per-model: "false"`) to keep
+  the old totals-only behaviour for models. Per-model (and now
+  per-tool) metric regressions follow `--significance-alpha`
+  like the totals — downgraded to warnings when not significant
+  against the baseline runs (Mann-Whitney for candidate
+  directories, else empirical rank); new errors are never
+  downgraded. Previously per-tool regressions bypassed alpha.
+
 ## 0.15.0
 - Per-tool gating: each tool present on both sides is gated on the
   same cost/latency/token percentage limits and new-errors rule as

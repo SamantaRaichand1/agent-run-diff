@@ -60,14 +60,16 @@ class SignificanceTests(unittest.TestCase):
                               max_cost_increase_pct=20, baseline=base,
                               significance_alpha=0.05)
         self.assertEqual(diff.regressions, [])
-        self.assertEqual(len(diff.warnings), 1)
+        # Total and per-model warnings, both downgraded.
+        self.assertEqual(len(diff.warnings), 2)
         self.assertIn("not significant", diff.warnings[0])
         self.assertIn("WARNINGS:", render_text(diff))
         self.assertIn("### Warnings", render_markdown(diff))
         # Without alpha the same candidate regresses (unchanged default).
         plain = diff_summaries(base.representative, run(0.60),
                                max_cost_increase_pct=20, baseline=base)
-        self.assertEqual(len(plain.regressions), 1)
+        # Total + per-model gate both fire without alpha.
+        self.assertEqual(len(plain.regressions), 2)
 
     def test_significant_regression_still_fails(self):
         # 19 tight baseline runs: candidate above all -> p=1/20=0.05.
@@ -75,8 +77,9 @@ class SignificanceTests(unittest.TestCase):
         diff = diff_summaries(base.representative, run(0.50),
                               max_cost_increase_pct=20, baseline=base,
                               significance_alpha=0.05)
-        self.assertEqual(len(diff.regressions), 1)
+        self.assertEqual(len(diff.regressions), 2)
         self.assertIn("empirical p=0.050", diff.regressions[0])
+        self.assertIn("empirical p=0.050", diff.regressions[1])
         self.assertEqual(diff.warnings, [])
 
     def test_errors_never_downgraded(self):
@@ -90,7 +93,7 @@ class SignificanceTests(unittest.TestCase):
         diff = diff_summaries(base.representative, run(0.20),
                               max_cost_increase_pct=20, baseline=base,
                               significance_alpha=0.05)
-        self.assertEqual(len(diff.regressions), 1)
+        self.assertEqual(len(diff.regressions), 2)
         self.assertTrue(any("single run" in w for w in diff.warnings))
         self.assertEqual(diff.significance, {})
 

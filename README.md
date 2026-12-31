@@ -163,7 +163,13 @@ reported, never gated. With a baseline/candidate directory the
 per-tool reference is that tool's median and values within its
 observed p95 never regress, exactly as for the totals.
 `--no-per-tool` turns this off; JSON gains `tool_gate_breakdown`
-and `tools_regressed`.
+and `tools_regressed`. Each model present on both sides is gated
+the same way, so traffic quietly shifting onto a pricier/slower
+model — or one model gaining errors — fails even when another
+model got cheaper and the total is green; added/removed models
+are reported, never gated, so a deliberate model swap is judged
+on the totals. `--no-per-model` turns this off; JSON gains
+`model_gate_breakdown` and `models_regressed`.
 
 ## Eval suites: per-case diff
 
@@ -199,7 +205,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-tool gating limits (fail when one tool's cost/latency jumps,
-  even if the total is green)
+- Per-case latency percentiles across candidate directories
 
 MIT licensed. Built with AI assistance.

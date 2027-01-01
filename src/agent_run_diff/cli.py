@@ -341,21 +341,186 @@ def render_markdown(diff: Diff) -> str:
     return "\n".join(lines)
 
 
+def _h(value: object) -> str:
+    """Escape a value for HTML text/attribute content (untrusted traces)."""
+    return html.escape(str(value), quote=True)
+
+
+def _html_table(headers: list[str], rows: list[list[str]],
+                caption: str = "") -> str:
+    head = "".join(f"<th scope=\"col\">{_h(h)}</th>" for h in headers)
+    body = "".join(
+        "<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>"
+        for row in rows)
+    cap = f"<caption>{_h(caption)}</caption>" if caption else ""
+    return (f"<div class=\"wrap\"><table>{cap}<thead><tr>{head}</tr>"
+            f"</thead><tbody>{body}</tbody></table></div>")
+
+
+def _html_breakdown(title: str, rows: list[dict]) -> str:
+    changed = [r for r in rows if _row_changed(r)]
+    if not changed:
+        return ""
+    table_rows = []
+    for row in changed[:MAX_BREAKDOWN_ROWS]:
+        b = row["before"] or {"calls": 0, "cost_usd": 0.0,
+                              "latency_ms": 0.0, "errors": 0}
+        a = row["after"] or {"calls": 0, "cost_usd": 0.0,
+                             "latency_ms": 0.0, "errors": 0}
+        share_b, share_a = (row.get("cost_share_before_pct"),
+                            row.get("cost_share_after_pct"))
+        share = (f"{share_b or 0:.1f}% \u2192 {share_a or 0:.1f}%"
+                 if share_b is not None or share_a is not None else "n/a")
+        table_rows.append([
+            _h(row["name"]), f"{b['calls']} \u2192 {a['calls']}",
+            f"{_h(_case_cost(b, row.get('before_cost')))} \u2192 "
+            f"{_h(_case_cost(a, row.get('after_cost')))}",
+            _h(share),
+            f"{_h(_case_latency(b, row.get('before_latency')))} \u2192 "
+            f"{_h(_case_latency(a, row.get('after_latency')))}",
+            f"{b['errors']} \u2192 {a['errors']}",
+        ])
+    out = f"<h2>{_h(title)}</h2>" + _html_table(
+        ["Name", "Calls", "Cost (USD)", "Cost share", "Latency (ms)",
+         "Errors"], table_rows, title)
+    hidden = len(changed) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        out += (f"<p class=\"note\">\u2026 and {hidden} more changed "
+                f"(see --format json).</p>")
+    return out
+
+
+def _html_cases(rows: list[dict]) -> str:
+    if not rows:
+        return ""
+    shown = [r for r in rows
+             if r["regressions"] or r["status"] != "present"
+             or any(v for v in r["delta"].values() if v)]
+    regressed = sum(1 for r in rows if r["regressions"])
+    title = f"Per-case changes ({len(rows)} cases, {regressed} regressed)"
+    if not shown:
+        return f"<h2>{_h(title)}</h2><p>No per-case changes.</p>"
+    table_rows = []
+    for row in shown[:MAX_BREAKDOWN_ROWS]:
+        b, a = row["before"], row["after"]
+        cls = ' class="bad"' if row["regressions"] else ""
+        table_rows.append([
+            f"<span{cls}>{_h(row['name'])}</span>",
+            f"{_h(_outcome(b, row.get('before_scores')))} \u2192 "
+            f"{_h(_outcome(a, row.get('after_scores')))}",
+            f"{_h(_case_cost(b, row.get('before_cost')))} \u2192 "
+            f"{_h(_case_cost(a, row.get('after_cost')))}",
+            f"{_h(_case_latency(b, row.get('before_latency')))} \u2192 "
+            f"{_h(_case_latency(a, row.get('after_latency')))}",
+            f"{(b or {}).get('errors', 0)} \u2192 "
+            f"{(a or {}).get('errors', 0)}",
+            "REGRESSED" if row["regressions"] else "",
+        ])
+    out = f"<h2>{_h(title)}</h2>" + _html_table(
+        ["Case", "Outcome", "Cost (USD)", "Latency (ms)", "Errors", ""],
+        table_rows, title)
+    hidden = len(shown) - MAX_BREAKDOWN_ROWS
+    if hidden > 0:
+        out += (f"<p class=\"note\">\u2026 and {hidden} more changed "
+                f"(see --format json).</p>")
+    return out
+
+
 def render_html(diff: Diff) -> str:
-    text = html.escape(render_text(diff))
+    """Self-contained HTML report: real tables, no external assets/JS.
+
+    Mirrors the Markdown report's sections so an archived HTML file
+    carries the same evidence as a PR comment; every trace-derived
+    string is escaped, and tables scroll horizontally on narrow
+    screens instead of overflowing.
+    """
+    data = diff.to_dict()
+    b, a, d = data["before"], data["after"], data["delta"]
     verdict = "Regression" if diff.regressions else "No regression"
     colour = "#b3261e" if diff.regressions else "#146c2e"
+    sections = [_html_table(
+        ["Metric", "Before", "After", "Change"],
+        [["Events", str(b["events"]), str(a["events"]),
+          f"{d['events']:+d}"],
+         ["Tokens", f"{b['total_tokens']:g}", f"{a['total_tokens']:g}",
+          _h(_fmt_pct(d["total_tokens_pct"]))],
+         ["Cost (USD)", f"{b['cost_usd']:.6f}", f"{a['cost_usd']:.6f}",
+          _h(_fmt_pct(d["cost_usd_pct"]))],
+         ["Latency (ms)", f"{b['latency_ms']:g}",
+          f"{a['latency_ms']:g}", _h(_fmt_pct(d["latency_ms_pct"]))],
+         ["Errors", str(b["errors"]), str(a["errors"]),
+          f"{d['errors']:+d}"]],
+        "Summary")]
+    for label, run_set, column in (("Baseline", diff.baseline, "before"),
+                                   ("Candidate", diff.candidate, "after")):
+        if run_set and run_set.runs > 1:
+            m = run_set.stats
+            sections.append(
+                f"<p class=\"note\">{label}: {run_set.runs} runs; "
+                f"{column} = median-cost run, gating vs median (cost p95 "
+                f"{m['cost_usd']['p95']:.6f}, latency p95 "
+                f"{m['latency_ms']['p95']:g} ms, tokens p95 "
+                f"{m['total_tokens']['p95']:g}, errors p95 "
+                f"{m['errors']['p95']:g}).</p>")
+    if (diff.baseline and diff.baseline.runs > 1) or (
+            diff.candidate and diff.candidate.runs > 1):
+        significance = _significance_text(diff)
+        if significance:
+            sections.append(
+                f"<p class=\"note\">Candidate vs baseline (empirical "
+                f"p, z): {_h(significance)}.</p>")
+    for label, names in (("Tools added", data["tools_added"]),
+                         ("Tools removed", data["tools_removed"])):
+        if names:
+            sections.append(f"<p><strong>{label}:</strong> " + ", ".join(
+                f"<code>{_h(n)}</code>" for n in names) + "</p>")
+    sections.append(_html_cases(data["case_breakdown"]))
+    for label, names in (("Prompts added", data["prompts_added"]),
+                         ("Prompts removed", data["prompts_removed"])):
+        if names:
+            sections.append(f"<p><strong>{label}:</strong> " + ", ".join(
+                f"<code>{_h(n)}</code>" for n in names) + "</p>")
+    sections.append(_html_breakdown("Per-tool changes",
+                                    data["tool_breakdown"]))
+    sections.append(_html_breakdown("Per-model changes",
+                                    data["model_breakdown"]))
+    sections.append(_html_breakdown("Per-prompt changes",
+                                    data["prompt_breakdown"]))
+    if data["sequence_diff"]:
+        sections.append("<h2>Tool sequence diff</h2><pre>"
+                        + _h("\n".join(data["sequence_diff"])) + "</pre>")
+    if diff.warnings:
+        sections.append("<h2>Warnings</h2><ul>" + "".join(
+            f"<li>{_h(w)}</li>" for w in diff.warnings) + "</ul>")
+    if diff.regressions:
+        sections.append("<h2>Regressions</h2><ul>" + "".join(
+            f"<li>{_h(r)}</li>" for r in diff.regressions) + "</ul>")
+    else:
+        sections.append(
+            "<p>No regressions over the configured limits.</p>")
+    body = "\n".join(s for s in sections if s)
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Agent run diff — {verdict}</title>
+<title>Agent run diff \u2014 {verdict}</title>
 <style>
-body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:56rem;padding:0 1rem}}
-h1{{color:{colour};font-size:1.4rem}}
-pre{{background:#111;color:#eee;padding:1rem;border-radius:.5rem;overflow-x:auto}}
+body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:64rem;
+padding:0 1rem;line-height:1.45}}
+h1{{color:{colour};font-size:1.4rem}} h2{{font-size:1.1rem;margin-top:1.6rem}}
+.wrap{{overflow-x:auto}} table{{border-collapse:collapse;min-width:32rem}}
+caption{{text-align:left;font-weight:600;padding:.3rem 0}}
+th,td{{border:1px solid #8886;padding:.35rem .6rem;text-align:right}}
+th:first-child,td:first-child{{text-align:left}}
+thead th{{background:#8882}} .bad{{color:#b3261e;font-weight:600}}
+.note{{color:#666}} code{{background:#8882;padding:.05rem .3rem;
+border-radius:.25rem}}
+pre{{background:#111;color:#eee;padding:1rem;border-radius:.5rem;
+overflow-x:auto}}
 @media (prefers-color-scheme:light){{pre{{background:#f4f4f4;color:#111}}}}
+@media (prefers-color-scheme:dark){{.note{{color:#aaa}}}}
 </style></head><body>
-<h1>Agent run diff: {verdict}</h1><pre>{text}</pre>
+<h1>Agent run diff: {verdict}</h1>
+{body}
 </body></html>
 """
 

@@ -227,6 +227,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Richer HTML report (tables instead of preformatted text)
+- (HTML report tables shipped in 0.21.0)
 
 MIT licensed. Built with AI assistance.

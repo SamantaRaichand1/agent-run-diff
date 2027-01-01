@@ -196,14 +196,16 @@ directory of runs, each case also gets a score distribution
 p-value for a score drop, and a **median** score drop beyond the
 tolerance regresses even if the representative runs' scores held
 up (`--significance-alpha` downgrades an insignificant median
-drop to a warning). Each case likewise gets a latency distribution
-(median/p95/mean/min/max over the runs where it was present) with a
-Mann-Whitney p-value for a latency increase, and a **median**
-latency increase beyond `--max-latency-increase-pct` regresses
-even if the representative runs stayed within the limit — unless
-the candidate median is at or below the baseline p95, or
-`--significance-alpha` downgrades it to a warning. Text/Markdown
-per-case latency then shows `median (p95 …)`. Try it:
+drop to a warning). Each case likewise gets latency, cost and
+token distributions (median/p95/mean/min/max over the runs where
+it was present) with Mann-Whitney p-values for an increase, and a
+**median** increase beyond the matching limit
+(`--max-latency-increase-pct`, `--max-cost-increase-pct`,
+`--max-token-increase-pct`) regresses even if the representative
+runs stayed within the limit — unless the candidate median is at
+or below the baseline p95, or `--significance-alpha` downgrades
+it to a warning. Text/Markdown per-case cost and latency then
+show `median (p95 …)`. Try it:
 
 ```bash
 agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
@@ -212,6 +214,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-case cost/token percentiles across run directories
+- Per-tool/per-model cost percentiles across run directories
 
 MIT licensed. Built with AI assistance.

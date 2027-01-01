@@ -57,6 +57,7 @@ import json
 import math
 import statistics
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
@@ -1100,23 +1101,25 @@ def _score_distribution(scores: list[float]) -> dict[str, Any] | None:
     }
 
 
-def _case_latencies(run_set: Baseline | None) -> dict[str, list[float]]:
-    """Per-case total latency (ms) across every run of one side.
+def _case_metric_values(
+        run_set: Baseline | None,
+        value: Callable[[CaseStats], float]) -> dict[str, list[float]]:
+    """Per-case metric totals across every run of one side.
 
     A run where the case is absent contributes nothing (absence is
-    gated by the pass-rate/missing logic, not as a 0 ms latency).
+    gated by the pass-rate/missing logic, not as a zero value).
     """
-    latencies: dict[str, list[float]] = {}
+    values: dict[str, list[float]] = {}
     if run_set is None:
-        return latencies
+        return values
     for summary in run_set.summaries:
         for name, case in summary.case_stats.items():
-            latencies.setdefault(name, []).append(case.latency_ms)
-    return latencies
+            values.setdefault(name, []).append(value(case))
+    return values
 
 
-def _latency_distribution(values: list[float]) -> dict[str, Any] | None:
-    """Median/p95 summary of one case's latencies; ``None`` if absent."""
+def _metric_distribution(values: list[float]) -> dict[str, Any] | None:
+    """Median/p95 summary of one case's metric; ``None`` if absent."""
     if not values:
         return None
     return {
@@ -1259,14 +1262,14 @@ def diff_summaries(
     (unless that drop is already reported), and with
     ``significance_alpha`` set a median drop whose p-value exceeds
     alpha is downgraded to a warning instead. Each case likewise
-    gets a latency distribution per side (median/p95/mean/min/max of
-    its total latency over the runs where it was present) with a
-    one-sided Mann-Whitney p-value for a latency increase; a median
-    latency increase beyond ``max_latency_increase_pct`` regresses
-    even when the representative runs stayed within the limit,
-    unless the candidate median is at or below the baseline p95
-    (within observed run-to-run variation), the representative
-    latency regression is already reported, or — with
+    gets latency, cost and token distributions per side
+    (median/p95/mean/min/max of its totals over the runs where it
+    was present) with one-sided Mann-Whitney p-values for an
+    increase; a median increase beyond the matching percentage
+    limit regresses even when the representative runs stayed
+    within the limit, unless the candidate median is at or below
+    the baseline p95 (within observed run-to-run variation), the
+    representative regression is already reported, or — with
     ``significance_alpha`` set — the p-value exceeds alpha, in
     which case it is a warning instead.
 
@@ -1422,8 +1425,26 @@ def diff_summaries(
             after_rates = _case_pass_rates(candidate)
             before_scores = _case_scores(baseline)
             after_scores = _case_scores(candidate)
-            before_latencies = _case_latencies(baseline)
-            after_latencies = _case_latencies(candidate)
+            case_metrics = (
+                # label, value, limit, unit, delta field, format;
+                # distribution fields are before_/after_<label>, the
+                # p-value/pct fields use the singular stem below.
+                ("latency", lambda c: c.latency_ms,
+                 max_latency_increase_pct, " ms",
+                 "median_latency_delta_ms", "{:g}"),
+                ("cost", lambda c: c.cost_usd,
+                 max_cost_increase_pct, " USD",
+                 "median_cost_delta_usd", "{:.6f}"),
+                ("tokens", lambda c: c.total_tokens,
+                 max_token_increase_pct, "",
+                 "median_token_delta", "{:g}"),
+            )
+            before_metric_values = {
+                label: _case_metric_values(baseline, value)
+                for label, value, *_ in case_metrics}
+            after_metric_values = {
+                label: _case_metric_values(candidate, value)
+                for label, value, *_ in case_metrics}
             for row in diff.case_breakdown:
                 name = row["name"]
                 b_rate = before_rates.get(name)
@@ -1467,37 +1488,42 @@ def diff_summaries(
                             diff.regressions.append(message)
                             row["regressions"].append(
                                 message.split(": ", 1)[1])
-                b_lat = before_latencies.get(name, [])
-                a_lat = after_latencies.get(name, [])
-                row["before_latency"] = _latency_distribution(b_lat)
-                row["after_latency"] = _latency_distribution(a_lat)
-                # One-sided p for a latency *increase*: candidate
-                # latencies stochastically above baseline latencies.
-                row["latency_mann_whitney_p"] = mann_whitney_p(b_lat, a_lat)
-                if row["before_latency"] and row["after_latency"]:
-                    b_median = row["before_latency"]["median"]
-                    a_median = row["after_latency"]["median"]
-                    row["median_latency_delta_ms"] = a_median - b_median
-                    row["median_latency_delta_pct"] = _pct(b_median, a_median)
-                    pct = row["median_latency_delta_pct"]
-                    already_latency = any(
-                        r.startswith("latency increased")
+                for label, _value, limit, unit, delta_field, fmt in \
+                        case_metrics:
+                    stem = "token" if label == "tokens" else label
+                    b_values = before_metric_values[label].get(name, [])
+                    a_values = after_metric_values[label].get(name, [])
+                    b_dist = _metric_distribution(b_values)
+                    a_dist = _metric_distribution(a_values)
+                    row[f"before_{label}"] = b_dist
+                    row[f"after_{label}"] = a_dist
+                    # One-sided p for a metric *increase*: candidate
+                    # values stochastically above baseline values.
+                    p_value = mann_whitney_p(b_values, a_values)
+                    row[f"{stem}_mann_whitney_p"] = p_value
+                    if not (b_dist and a_dist):
+                        continue
+                    b_median = b_dist["median"]
+                    a_median = a_dist["median"]
+                    row[delta_field] = a_median - b_median
+                    pct = _pct(b_median, a_median)
+                    row[f"median_{stem}_delta_pct"] = pct
+                    already = any(
+                        r.startswith(f"{label} increased")
                         for r in row["regressions"])
-                    if (max_latency_increase_pct is not None
-                            and pct is not None
-                            and pct > max_latency_increase_pct
-                            and a_median > row["before_latency"]["p95"]
-                            and not already_latency):
+                    if (limit is not None and pct is not None
+                            and pct > limit
+                            and a_median > b_dist["p95"]
+                            and not already):
                         shown = "inf" if pct == float("inf") else f"{pct:.1f}"
-                        p_value = row["latency_mann_whitney_p"]
                         message = (
-                            f"case {name}: median latency increased "
-                            f"{shown}% (limit "
-                            f"{max_latency_increase_pct:.1f}%): "
-                            f"{b_median:g} -> {a_median:g} ms "
-                            f"({len(b_lat)} baseline vs {len(a_lat)} "
-                            f"candidate runs, baseline p95 "
-                            f"{row['before_latency']['p95']:g} ms"
+                            f"case {name}: median {label} increased "
+                            f"{shown}% (limit {limit:.1f}%): "
+                            f"{fmt.format(b_median)} -> "
+                            f"{fmt.format(a_median)}{unit} "
+                            f"({len(b_values)} baseline vs "
+                            f"{len(a_values)} candidate runs, baseline "
+                            f"p95 {fmt.format(b_dist['p95'])}{unit}"
                             + (f", Mann-Whitney p={p_value:.3f}"
                                if p_value is not None else "")
                             + ")")

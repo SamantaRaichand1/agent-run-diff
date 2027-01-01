@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.21.0
+- Richer HTML report (roadmap item): `--format html` now renders
+  real tables instead of one preformatted text block — summary,
+  per-case, per-tool, per-model and per-prompt tables mirroring the
+  Markdown report (including `median (p95 …)` for multi-run sides,
+  cost share, and the 20-row cap with an overflow note), plus
+  baseline/candidate run notes, significance, tools/prompts
+  added/removed, the tool-sequence diff, warnings and regressions.
+  Still a single self-contained file: no external assets, no
+  JavaScript, every trace-derived string escaped, tables scroll
+  horizontally on narrow screens, light/dark via
+  `prefers-color-scheme`. Exit codes unchanged.
+
 ## 0.20.0
 - Per-prompt distributions across run directories, completing
   the roadmap: prompt rows now behave like tool/model rows.

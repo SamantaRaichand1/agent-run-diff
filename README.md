@@ -196,7 +196,14 @@ directory of runs, each case also gets a score distribution
 p-value for a score drop, and a **median** score drop beyond the
 tolerance regresses even if the representative runs' scores held
 up (`--significance-alpha` downgrades an insignificant median
-drop to a warning). Try it:
+drop to a warning). Each case likewise gets a latency distribution
+(median/p95/mean/min/max over the runs where it was present) with a
+Mann-Whitney p-value for a latency increase, and a **median**
+latency increase beyond `--max-latency-increase-pct` regresses
+even if the representative runs stayed within the limit — unless
+the candidate median is at or below the baseline p95, or
+`--significance-alpha` downgrades it to a warning. Text/Markdown
+per-case latency then shows `median (p95 …)`. Try it:
 
 ```bash
 agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
@@ -205,6 +212,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-case latency percentiles across candidate directories
+- Per-case cost/token percentiles across run directories
 
 MIT licensed. Built with AI assistance.

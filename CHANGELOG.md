@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.17.0
+- Per-case latency percentiles across run directories: when either
+  side is a directory, each case row in JSON gains `before_latency`
+  / `after_latency` (runs/median/p95/mean/min/max of the case's
+  total latency over the runs where it was present — absence is not
+  a 0 ms latency), `median_latency_delta_ms`,
+  `median_latency_delta_pct`, and `latency_mann_whitney_p`
+  (one-sided Mann-Whitney U p-value for a latency increase). A
+  **median** latency increase beyond `--max-latency-increase-pct`
+  regresses the gate even when the representative runs stayed
+  within the limit, unless the candidate median is at or below the
+  baseline p95 (within observed run-to-run variation), the
+  representative latency regression is already reported, or — with
+  `--significance-alpha` set — the p-value exceeds alpha, in which
+  case it is a warning instead. Text/Markdown per-case latency
+  shows `median (p95 …)` for multi-run sides. Case rows are also
+  re-sorted regressed-first after median/pass-rate regressions are
+  appended. Exit codes unchanged for single-run comparisons.
+
 ## 0.16.0
 - Per-model gating: each model present on both sides is gated on
   the same cost/latency/token percentage limits and new-errors

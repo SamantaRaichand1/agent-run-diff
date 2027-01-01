@@ -1100,6 +1100,35 @@ def _score_distribution(scores: list[float]) -> dict[str, Any] | None:
     }
 
 
+def _case_latencies(run_set: Baseline | None) -> dict[str, list[float]]:
+    """Per-case total latency (ms) across every run of one side.
+
+    A run where the case is absent contributes nothing (absence is
+    gated by the pass-rate/missing logic, not as a 0 ms latency).
+    """
+    latencies: dict[str, list[float]] = {}
+    if run_set is None:
+        return latencies
+    for summary in run_set.summaries:
+        for name, case in summary.case_stats.items():
+            latencies.setdefault(name, []).append(case.latency_ms)
+    return latencies
+
+
+def _latency_distribution(values: list[float]) -> dict[str, Any] | None:
+    """Median/p95 summary of one case's latencies; ``None`` if absent."""
+    if not values:
+        return None
+    return {
+        "runs": len(values),
+        "median": float(statistics.median(values)),
+        "p95": float(_percentile(values, 95)),
+        "mean": float(statistics.fmean(values)),
+        "min": min(values),
+        "max": max(values),
+    }
+
+
 @dataclass
 class Diff:
     before: Summary
@@ -1229,7 +1258,17 @@ def diff_summaries(
     regresses even when the representative runs' scores did not drop
     (unless that drop is already reported), and with
     ``significance_alpha`` set a median drop whose p-value exceeds
-    alpha is downgraded to a warning instead.
+    alpha is downgraded to a warning instead. Each case likewise
+    gets a latency distribution per side (median/p95/mean/min/max of
+    its total latency over the runs where it was present) with a
+    one-sided Mann-Whitney p-value for a latency increase; a median
+    latency increase beyond ``max_latency_increase_pct`` regresses
+    even when the representative runs stayed within the limit,
+    unless the candidate median is at or below the baseline p95
+    (within observed run-to-run variation), the representative
+    latency regression is already reported, or — with
+    ``significance_alpha`` set — the p-value exceeds alpha, in
+    which case it is a warning instead.
 
     When either run carries prompt tags and ``per_prompt`` is on,
     each prompt *name* is likewise gated across versions
@@ -1383,6 +1422,8 @@ def diff_summaries(
             after_rates = _case_pass_rates(candidate)
             before_scores = _case_scores(baseline)
             after_scores = _case_scores(candidate)
+            before_latencies = _case_latencies(baseline)
+            after_latencies = _case_latencies(candidate)
             for row in diff.case_breakdown:
                 name = row["name"]
                 b_rate = before_rates.get(name)
@@ -1426,6 +1467,50 @@ def diff_summaries(
                             diff.regressions.append(message)
                             row["regressions"].append(
                                 message.split(": ", 1)[1])
+                b_lat = before_latencies.get(name, [])
+                a_lat = after_latencies.get(name, [])
+                row["before_latency"] = _latency_distribution(b_lat)
+                row["after_latency"] = _latency_distribution(a_lat)
+                # One-sided p for a latency *increase*: candidate
+                # latencies stochastically above baseline latencies.
+                row["latency_mann_whitney_p"] = mann_whitney_p(b_lat, a_lat)
+                if row["before_latency"] and row["after_latency"]:
+                    b_median = row["before_latency"]["median"]
+                    a_median = row["after_latency"]["median"]
+                    row["median_latency_delta_ms"] = a_median - b_median
+                    row["median_latency_delta_pct"] = _pct(b_median, a_median)
+                    pct = row["median_latency_delta_pct"]
+                    already_latency = any(
+                        r.startswith("latency increased")
+                        for r in row["regressions"])
+                    if (max_latency_increase_pct is not None
+                            and pct is not None
+                            and pct > max_latency_increase_pct
+                            and a_median > row["before_latency"]["p95"]
+                            and not already_latency):
+                        shown = "inf" if pct == float("inf") else f"{pct:.1f}"
+                        p_value = row["latency_mann_whitney_p"]
+                        message = (
+                            f"case {name}: median latency increased "
+                            f"{shown}% (limit "
+                            f"{max_latency_increase_pct:.1f}%): "
+                            f"{b_median:g} -> {a_median:g} ms "
+                            f"({len(b_lat)} baseline vs {len(a_lat)} "
+                            f"candidate runs, baseline p95 "
+                            f"{row['before_latency']['p95']:g} ms"
+                            + (f", Mann-Whitney p={p_value:.3f}"
+                               if p_value is not None else "")
+                            + ")")
+                        if significance_alpha is not None \
+                                and p_value is not None \
+                                and p_value > significance_alpha:
+                            diff.warnings.append(
+                                f"{message} — not significant at alpha "
+                                f"{significance_alpha:g}, not gated")
+                        else:
+                            diff.regressions.append(message)
+                            row["regressions"].append(
+                                message.split(": ", 1)[1])
                 if not cand_multi or a_rate is None:
                     continue
                 already = any("passed -> failed" in r
@@ -1456,6 +1541,13 @@ def diff_summaries(
                         diff.warnings.append(message + " — flaky, not gated")
                     else:
                         diff.warnings.append(message)
+            # Median/pass-rate regressions were appended after the
+            # initial sort; restore regressed-first ordering.
+            diff.case_breakdown.sort(
+                key=lambda r: (not r["regressions"],
+                               -abs(r["delta"]["cost_usd"]),
+                               -abs(r["delta"]["latency_ms"]),
+                               r["name"]))
     if per_prompt and (before.prompt_stats or after.prompt_stats):
         diff.prompt_gate_breakdown = _prompt_gate_breakdown(
             before.prompt_stats, after.prompt_stats,

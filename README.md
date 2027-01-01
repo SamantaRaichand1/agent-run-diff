@@ -155,7 +155,14 @@ template's blowup fails CI even when another prompt got cheaper;
 prompt names present on only one side are reported, never gated,
 and version-only tags cannot be matched across a bump (tag
 `prompt_name` to gate). `--no-per-prompt` turns this off; JSON
-gains `prompt_gate_breakdown` and `prompts_regressed`. Each tool
+gains `prompt_gate_breakdown` and `prompts_regressed`. With run
+directories the prompt gate is distribution-aware like the
+totals: reference is the prompt name's baseline median (versions
+merged per run), values within its p95 never regress, the gated
+candidate value is its median, and `--significance-alpha`
+downgrades insignificant prompt regressions to warnings; prompt
+rows gain the same distribution fields as tool/model rows.
+Each tool
 present on both sides is gated the same way, so one tool's blowup
 (a search tool suddenly called 10×) fails even when another tool
 got cheaper and the total is green; added/removed tools are
@@ -220,6 +227,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-prompt distributions across run directories
+- Richer HTML report (tables instead of preformatted text)
 
 MIT licensed. Built with AI assistance.

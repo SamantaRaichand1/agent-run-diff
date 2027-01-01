@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.19.0
+- Per-tool/per-model distributions across run directories,
+  completing the roadmap item the per-case distributions began:
+  when either side is a directory, each tool/model row in JSON
+  (`tool_breakdown`, `model_breakdown` and the matching gate
+  breakdowns) gains `before_cost` / `after_cost`,
+  `before_latency` / `after_latency`, `before_tokens` /
+  `after_tokens` and `before_errors` / `after_errors`
+  (runs/median/p95/mean/min/max), the median deltas
+  (`median_cost_delta_usd`, `median_latency_delta_ms`,
+  `median_token_delta`, `median_error_delta`, and their `_pct`
+  forms), and one-sided Mann-Whitney p-values for an increase —
+  the same fields per-case rows carry. Unlike cases, a tool/model
+  absent from a run counts as zero for that run (not calling it
+  is a zero observation, and that is how the per-group gate
+  already reads the runs); a single-run side gets `null`
+  distributions rather than invented spread. Distributions are
+  reported even with `--no-per-tool` / `--no-per-model`.
+  Text/Markdown per-tool and per-model cost and latency now show
+  `median (p95 …)` for multi-run sides. Reporting only — gating
+  already used these medians/p95s, exit codes unchanged.
+
 ## 0.18.0
 - Per-case cost/token percentiles across run directories, completing
   the per-case distributions begun with scores and latency: when

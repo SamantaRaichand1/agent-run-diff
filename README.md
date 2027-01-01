@@ -169,7 +169,13 @@ model — or one model gaining errors — fails even when another
 model got cheaper and the total is green; added/removed models
 are reported, never gated, so a deliberate model swap is judged
 on the totals. `--no-per-model` turns this off; JSON gains
-`model_gate_breakdown` and `models_regressed`.
+`model_gate_breakdown` and `models_regressed`. When either side
+is a directory of runs, each tool/model row also carries its
+cost/latency/token/error distributions across the runs
+(median/p95/mean/min/max, median deltas, Mann-Whitney p-values —
+a tool/model absent from a run counts as zero for that run),
+and text/Markdown show `median (p95 …)`; this reporting stays
+on even with `--no-per-tool` / `--no-per-model`.
 
 ## Eval suites: per-case diff
 
@@ -214,6 +220,6 @@ agent-run-diff examples/eval-before.jsonl examples/eval-after.jsonl
 
 ## Roadmap
 
-- Per-tool/per-model cost percentiles across run directories
+- Per-prompt distributions across run directories
 
 MIT licensed. Built with AI assistance.

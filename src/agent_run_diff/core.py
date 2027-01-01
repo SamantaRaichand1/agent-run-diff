@@ -908,6 +908,63 @@ def _prompt_gate_breakdown(
     return rows
 
 
+def _attach_group_distributions(
+    rows: list[dict[str, Any]],
+    baseline: "Baseline | None",
+    candidate: "Baseline | None",
+    stats_attr: str,
+) -> list[dict[str, Any]]:
+    """Add per-group run distributions to breakdown/gate rows.
+
+    When either side is a directory of runs, each row gains
+    ``before_cost``/``after_cost``, ``before_latency``/
+    ``after_latency``, ``before_tokens``/``after_tokens`` and
+    ``before_errors``/``after_errors`` (runs/median/p95/mean/min/max),
+    the median deltas, and one-sided Mann-Whitney p-values for an
+    increase — the same fields per-case rows carry, so consumers
+    read one shape. Unlike cases, a tool/model absent from a run
+    counts as zero for that run: not calling a tool *is* a zero
+    cost/latency/token/error observation for it, and that is how
+    the per-group gate already reads the runs. A side that is a
+    single run gets ``None`` distributions (no invented spread).
+    Reporting only — gating already used these medians/p95s.
+    """
+    multi = ((baseline is not None and baseline.runs > 1)
+             or (candidate is not None and candidate.runs > 1))
+    if not multi:
+        return rows
+
+    def run_values(run_set, name, metric):
+        if run_set is None or run_set.runs <= 1:
+            return []
+        return [float(getattr(
+                    getattr(summary, stats_attr).get(name, GroupStats()),
+                    metric))
+                for summary in run_set.summaries]
+
+    for row in rows:
+        for label, metric, stem, delta_field in (
+            ("cost", "cost_usd", "cost", "median_cost_delta_usd"),
+            ("latency", "latency_ms", "latency",
+             "median_latency_delta_ms"),
+            ("tokens", "total_tokens", "token", "median_token_delta"),
+            ("errors", "errors", "error", "median_error_delta"),
+        ):
+            b_values = run_values(baseline, row["name"], metric)
+            a_values = run_values(candidate, row["name"], metric)
+            b_dist = _metric_distribution(b_values)
+            a_dist = _metric_distribution(a_values)
+            row[f"before_{label}"] = b_dist
+            row[f"after_{label}"] = a_dist
+            row[f"{stem}_mann_whitney_p"] = mann_whitney_p(
+                b_values, a_values)
+            if b_dist and a_dist:
+                row[delta_field] = a_dist["median"] - b_dist["median"]
+                row[f"median_{stem}_delta_pct"] = _pct(
+                    b_dist["median"], a_dist["median"])
+    return rows
+
+
 def _group_gate_breakdown(
     before: dict[str, GroupStats],
     after: dict[str, GroupStats],
@@ -1054,7 +1111,9 @@ def _group_gate_breakdown(
                              -abs(r["delta"]["cost_usd"]),
                              -abs(r["delta"]["latency_ms"]),
                              r["name"]))
-    return rows
+    return _attach_group_distributions(rows, baseline, candidate,
+                                       stats_attr)
+
 
 def _case_pass_rates(run_set: Baseline | None) -> dict[str, dict[str, Any]]:
     """Per-case presence/pass counts across every run of one side."""
@@ -1165,10 +1224,14 @@ class Diff:
             },
             "tools_added": sorted(set(a.by_tool) - set(b.by_tool)),
             "tools_removed": sorted(set(b.by_tool) - set(a.by_tool)),
-            "tool_breakdown": _breakdown(b.tool_stats, a.tool_stats,
-                                         b.cost_usd, a.cost_usd),
-            "model_breakdown": _breakdown(b.model_stats, a.model_stats,
-                                          b.cost_usd, a.cost_usd),
+            "tool_breakdown": _attach_group_distributions(
+                _breakdown(b.tool_stats, a.tool_stats,
+                           b.cost_usd, a.cost_usd),
+                self.baseline, self.candidate, "tool_stats"),
+            "model_breakdown": _attach_group_distributions(
+                _breakdown(b.model_stats, a.model_stats,
+                           b.cost_usd, a.cost_usd),
+                self.baseline, self.candidate, "model_stats"),
             "prompts_added": sorted(set(a.prompt_stats) - set(b.prompt_stats)),
             "prompts_removed": sorted(set(b.prompt_stats) - set(a.prompt_stats)),
             "prompt_breakdown": _breakdown(b.prompt_stats, a.prompt_stats,

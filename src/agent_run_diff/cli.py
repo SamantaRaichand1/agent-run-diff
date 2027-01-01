@@ -30,9 +30,17 @@ def _fmt_pct(value: float | None) -> str:
 MAX_BREAKDOWN_ROWS = 20
 
 
+def _row_changed(row: dict) -> bool:
+    """Representative delta, or a median shift across run directories."""
+    if any(row["delta"].values()):
+        return True
+    return any(row.get(field) for field in (
+        "median_cost_delta_usd", "median_latency_delta_ms",
+        "median_token_delta", "median_error_delta"))
+
 def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
     """Changed per-tool/per-model rows, biggest cost change first."""
-    changed = [r for r in rows if any(r["delta"].values())]
+    changed = [r for r in rows if _row_changed(r)]
     if not changed:
         return []
     lines = ["", title,
@@ -50,8 +58,10 @@ def _breakdown_lines(title: str, rows: list[dict]) -> list[str]:
         lines.append(
             f"{row['name']:<24.24} "
             f"{b['calls']:>4}->{a['calls']:<4} "
-            f"{b['cost_usd']:>8.6f}->{a['cost_usd']:<9.6f} "
-            f"{b['latency_ms']:>8g}->{a['latency_ms']:<9g} "
+            f"{_case_cost(b, row.get('before_cost')):>8}->"
+            f"{_case_cost(a, row.get('after_cost')):<9} "
+            f"{_case_latency(b, row.get('before_latency')):>8}->"
+            f"{_case_latency(a, row.get('after_latency')):<9} "
             f"{b['errors']:>4}->{a['errors']:<4}{share}"
         )
     hidden = len(changed) - MAX_BREAKDOWN_ROWS
@@ -207,7 +217,7 @@ def _md_cell(value: object) -> str:
 
 
 def _breakdown_table(title: str, rows: list[dict]) -> list[str]:
-    changed = [r for r in rows if any(r["delta"].values())]
+    changed = [r for r in rows if _row_changed(r)]
     if not changed:
         return []
     lines = ["", f"### {title}", "",
@@ -224,9 +234,11 @@ def _breakdown_table(title: str, rows: list[dict]) -> list[str]:
                  if share_b is not None or share_a is not None else "n/a")
         lines.append(
             f"| {_md_cell(row['name'])} | {b['calls']} → {a['calls']} "
-            f"| {b['cost_usd']:.6f} → {a['cost_usd']:.6f} "
+            f"| {_case_cost(b, row.get('before_cost'))} → "
+            f"{_case_cost(a, row.get('after_cost'))} "
             f"| {share} "
-            f"| {b['latency_ms']:g} → {a['latency_ms']:g} "
+            f"| {_case_latency(b, row.get('before_latency'))} → "
+            f"{_case_latency(a, row.get('after_latency'))} "
             f"| {b['errors']} → {a['errors']} |"
         )
     hidden = len(changed) - MAX_BREAKDOWN_ROWS

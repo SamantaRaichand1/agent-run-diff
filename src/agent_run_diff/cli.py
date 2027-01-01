@@ -81,6 +81,13 @@ def _case_latency(stats: dict | None, dist: dict | None = None) -> str:
     return f"{(stats or {}).get('latency_ms', 0.0):g}"
 
 
+def _case_cost(stats: dict | None, dist: dict | None = None) -> str:
+    """Representative cost, or median (p95) for multi-run sides."""
+    if dist and dist.get("runs", 0) > 1:
+        return f"{dist['median']:.6f} (p95 {dist['p95']:.6f})"
+    return f"{(stats or {}).get('cost_usd', 0.0):.6f}"
+
+
 def _case_lines(rows: list[dict]) -> list[str]:
     """Regressed/changed per-case rows, regressed first."""
     shown = [r for r in rows
@@ -97,8 +104,8 @@ def _case_lines(rows: list[dict]) -> list[str]:
         lines.append(
             f"{row['name']:<24.24} "
             f"{_outcome(b, row.get('before_scores')):>8}->" f"{_outcome(a, row.get('after_scores')):<9} "
-            f"{(b or {}).get('cost_usd', 0.0):>8.6f}->"
-            f"{(a or {}).get('cost_usd', 0.0):<9.6f} "
+            f"{_case_cost(b, row.get('before_cost')):>8}->"
+            f"{_case_cost(a, row.get('after_cost')):<9} "
             f"{_case_latency(b, row.get('before_latency')):>8}->"
             f"{_case_latency(a, row.get('after_latency')):<9} "
             f"{(b or {}).get('errors', 0):>4}->{(a or {}).get('errors', 0):<4}"
@@ -247,8 +254,8 @@ def _case_table(rows: list[dict]) -> list[str]:
             f"| {_md_cell(row['name'])} "
             f"| {_outcome(b, row.get('before_scores'))} → "
             f"{_outcome(a, row.get('after_scores'))} "
-            f"| {(b or {}).get('cost_usd', 0.0):.6f} → "
-            f"{(a or {}).get('cost_usd', 0.0):.6f} "
+            f"| {_case_cost(b, row.get('before_cost'))} → "
+            f"{_case_cost(a, row.get('after_cost'))} "
             f"| {_case_latency(b, row.get('before_latency'))} → "
             f"{_case_latency(a, row.get('after_latency'))} "
             f"| {(b or {}).get('errors', 0)} → {(a or {}).get('errors', 0)} "

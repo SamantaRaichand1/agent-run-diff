@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.18.0
+- Per-case cost/token percentiles across run directories, completing
+  the per-case distributions begun with scores and latency: when
+  either side is a directory, each case row in JSON gains
+  `before_cost` / `after_cost` and `before_tokens` / `after_tokens`
+  (runs/median/p95/mean/min/max of the case's totals over the runs
+  where it was present — absence is not a zero), the median deltas
+  (`median_cost_delta_usd`, `median_token_delta`, and their
+  `_pct` forms), and `cost_mann_whitney_p` /
+  `token_mann_whitney_p` (one-sided Mann-Whitney U p-values for an
+  increase). A **median** cost/token increase beyond
+  `--max-cost-increase-pct` / `--max-token-increase-pct` regresses
+  the gate even when the representative runs stayed within the
+  limit, unless the candidate median is at or below the baseline
+  p95, the representative regression is already reported, or —
+  with `--significance-alpha` set — the p-value exceeds alpha, in
+  which case it is a warning instead. Text/Markdown per-case cost
+  shows `median (p95 …)` for multi-run sides, like latency. Exit
+  codes unchanged for single-run comparisons.
+
 ## 0.17.0
 - Per-case latency percentiles across run directories: when either
   side is a directory, each case row in JSON gains `before_latency`

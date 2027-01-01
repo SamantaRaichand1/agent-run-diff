@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.20.0
+- Per-prompt distributions across run directories, completing
+  the roadmap: prompt rows now behave like tool/model rows.
+  When either side is a directory, `prompt_breakdown`
+  (`name@version`) and `prompt_gate_breakdown` (by name,
+  versions merged per run) rows gain `before_cost` /
+  `after_cost`, `before_latency` / `after_latency`,
+  `before_tokens` / `after_tokens` and `before_errors` /
+  `after_errors` (runs/median/p95/mean/min/max), median deltas
+  and Mann-Whitney p-values; absent prompts count as zero for
+  that run, single-run sides get `null`, and distributions are
+  reported even with `--no-per-prompt`. Prompt gating is now
+  distribution-aware too (previously representative runs only):
+  the reference is the prompt name's baseline median, values
+  within its p95 never regress, the gated candidate value is
+  its median, errors gate against the baseline p95, and
+  `--significance-alpha` downgrades insignificant prompt
+  regressions to warnings (new `warnings` on gate rows).
+  Text/Markdown per-prompt cost and latency show
+  `median (p95 …)` for multi-run sides.
+
 ## 0.19.0
 - Per-tool/per-model distributions across run directories,
   completing the roadmap item the per-case distributions began:
